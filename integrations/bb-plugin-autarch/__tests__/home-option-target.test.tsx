@@ -6,7 +6,10 @@ import type { AsksData, OwedAsk } from "../ui/asks.js";
 
 const sdk=vi.hoisted(()=>({
   rpc:{call:vi.fn()},
-  nav:{toPluginPanel:vi.fn(),toThread:vi.fn(),openThreadPanel:vi.fn()},
+  nav:{
+    toPluginPanel:vi.fn(),toThread:vi.fn(),openThreadPanel:vi.fn(),
+    experimental_supportsThreadSplitFraction: true as true | undefined,
+  },
   sidebar: { status: "ready", projects: [{id: "proj_fixture", name: "Autarch"}], threads: [] as {
     id: string; title: string; projectId: string; isArchived: boolean;
   }[] },
@@ -42,6 +45,7 @@ beforeEach(()=>{
   sdk.sidebar.threads = [];
   sdk.layout = null;
   sdk.canSplit = true;
+  sdk.nav.experimental_supportsThreadSplitFraction = true;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
   vi.stubGlobal("requestAnimationFrame",(cb:FrameRequestCallback)=>{cb(0);return 1;});
   Object.defineProperty(HTMLElement.prototype,"scrollIntoView",{value:vi.fn(),configurable:true});
@@ -86,10 +90,11 @@ it("opens the exact active intercom in the owning project at one third on the re
   expect(sdk.nav.toThread).toHaveBeenCalledTimes(1);
 });
 
-it.each(["compact", "occupied", "existing pair", "missing", "ambiguous", "unavailable", "card link"])(
+it.each(["older host", "compact", "occupied", "existing pair", "missing", "ambiguous", "unavailable", "card link"])(
   "leaves Citadel usable without requesting another pane for %s",
   async (scenario) => {
     sdk.sidebar.threads = [intercom];
+    if (scenario === "older host") sdk.nav.experimental_supportsThreadSplitFraction = undefined;
     if (scenario === "compact") sdk.canSplit = false;
     if (scenario === "occupied") sdk.layout = {panes:[{threadId:null},{threadId:"thr_unrelated"}]};
     if (scenario === "existing pair") sdk.layout = {panes:[{threadId:null},{threadId:intercom.id}]};

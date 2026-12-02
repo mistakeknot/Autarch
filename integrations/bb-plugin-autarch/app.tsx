@@ -266,7 +266,10 @@ function HomePage({ subPath = "" }: { subPath?: string }) {
   const linkTarget = cardOpenTargetFrom(subPath);
   const preselect = linkTarget?.option !== undefined ? {key:linkTarget.key,option:linkTarget.option} : undefined;
   const { rpc, asks, catchup, catchupError, waiting, error, refetch, dropOwed, setLater } = useHomeData();
-  const nav = useBbNavigate();
+  // The runtime capability is newer than the pinned SDK.
+  const nav: ReturnType<typeof useBbNavigate> & {
+    experimental_supportsThreadSplitFraction?: true;
+  } = useBbNavigate();
   const sidebar = experimental_useSidebarThreads();
   const layout = useSidebarSplitLayout();
   const projects = sidebar.projects.filter(project => project.name === "Autarch");
@@ -352,7 +355,8 @@ function HomePage({ subPath = "" }: { subPath?: string }) {
   useEffect(() => {
     if (restoredView && splitView?.view === restoredView) splitView = null;
     if (attemptedSplit.current) return;
-    if (subPath !== "" || layout !== null || sidebar.status === "error") {
+    if (nav.experimental_supportsThreadSplitFraction !== true ||
+        subPath !== "" || layout !== null || sidebar.status === "error") {
       attemptedSplit.current = true;
       return;
     }
