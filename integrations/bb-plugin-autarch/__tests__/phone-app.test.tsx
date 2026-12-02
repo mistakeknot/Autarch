@@ -7,6 +7,8 @@ const sdk = vi.hoisted(()=>({page:null as ComponentType | null, rpc:{call:vi.fn(
 vi.mock("@get-bb/plugin-sdk/app",()=>({
  definePluginApp:(setup:Function)=>{setup({slots:{navPanel:(p:{component:ComponentType})=>{sdk.page=p.component},threadPanelAction:()=>{}}});return {};},
  useRpc:()=>sdk.rpc,useBbNavigate:()=>sdk.nav,useRealtime:()=>{},ThreadChat:()=>null,experimental_Icon:()=>null,
+ experimental_useSidebarThreads:()=>({status:"ready",projects:[],threads:[]}),
+ experimental_useSidebarThreadSplit:()=>({isAvailable:false}),useSidebarSplitLayout:()=>null,
 }));
 import "../app.js";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT=true;

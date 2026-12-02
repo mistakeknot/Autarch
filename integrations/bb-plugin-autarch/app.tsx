@@ -11,7 +11,10 @@
 // `npm install` once before `bb plugin build`.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { definePluginApp, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  definePluginApp, experimental_useSidebarThreads, experimental_useSidebarThreadSplit,
+  useBbNavigate, useRealtime, useRpc, useSidebarSplitLayout,
+} from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "./server";
 import { AsksPanel, isDestructiveOption, PickController, imagesSig, pickOutcome, laterOutcome, withoutPicked, withLater } from "./ui/asks.js";
 import { DocReaderHost, type DocReaderApi, type DocResultT } from "./ui/docreader.js";
@@ -249,11 +252,35 @@ function useNote(rpc: ReturnType<typeof useRpc<typeof rpcContract>>, onChanged: 
   );
 }
 
-function HomePage({ subPath }: { subPath?: string }) {
+interface CitadelViewState {
+  stack: StackState;
+  queueTab: QueueTab;
+  selectedCard: string | null;
+}
+
+// Aleph remounts the page as it moves from the single pane to a split tree.
+// Carry the current view to that mount in this window.
+let splitView: { threadId: string; view: CitadelViewState } | null = null;
+
+function HomePage({ subPath = "" }: { subPath?: string }) {
   const linkTarget = cardOpenTargetFrom(subPath);
   const preselect = linkTarget?.option !== undefined ? {key:linkTarget.key,option:linkTarget.option} : undefined;
   const { rpc, asks, catchup, catchupError, waiting, error, refetch, dropOwed, setLater } = useHomeData();
   const nav = useBbNavigate();
+  const sidebar = experimental_useSidebarThreads();
+  const layout = useSidebarSplitLayout();
+  const projects = sidebar.projects.filter(project => project.name === "Autarch");
+  const matches = projects.length === 1 ? sidebar.threads.filter(thread =>
+    thread.projectId === projects[0]!.id && thread.title === "Masaq' | intercom" && !thread.isArchived
+  ) : [];
+  const intercom = matches.length === 1 ? matches[0]!.id : null;
+  const { isAvailable: canSplit } = experimental_useSidebarThreadSplit(intercom ?? "");
+  const [restoredView] = useState(() =>
+    subPath === "" && splitView && layout?.panes.length === 2 &&
+    layout.panes[1]?.threadId === splitView.threadId ? splitView.view : null
+  );
+  const attemptedSplit = useRef(false);
+  const selectedCard = useRef(restoredView?.selectedCard ?? null);
   const blocks = useQueue();
   const { excluded, setExcluded } = useProjectFilter();
   const rootRuns = useRootRuns(rpc);
@@ -261,7 +288,7 @@ function HomePage({ subPath }: { subPath?: string }) {
   const { error: actionError, act } = useActionError();
   const conversation = useConversationApi(rpc);
   const docs = useDocReaderApi(rpc);
-  const [stack, setStack] = useState<StackState>({ panels: [ROOT_PANEL], width: "third" });
+  const [stack, setStack] = useState<StackState>(restoredView?.stack ?? { panels: [ROOT_PANEL], width: "third" });
   useEffect(() => forgetClassicTabs(() => localStorage), []);
   // Phones get the inbox layout; "Full view" keeps the desktop layout on this device until the page is reopened.
   const phone = useIsPhone();
@@ -321,7 +348,29 @@ function HomePage({ subPath }: { subPath?: string }) {
   const notices = useMemo(() => catchup.filter((c) => c.kind === "notice"), [catchup]);
   // A "Waiting for you" row for an ask that is set aside (Later or on hold) is not waiting; its tab already lists it.
   const readable = useMemo(() => readableCatchup(catchup, asks?.owed ?? null), [catchup, asks]);
-  const [queueTab, setQueueTab] = useState<QueueTab>("decide");
+  const [queueTab, setQueueTab] = useState<QueueTab>(restoredView?.queueTab ?? "decide");
+  useEffect(() => {
+    if (restoredView && splitView?.view === restoredView) splitView = null;
+    if (attemptedSplit.current) return;
+    if (subPath !== "" || layout !== null || sidebar.status === "error") {
+      attemptedSplit.current = true;
+      return;
+    }
+    if (sidebar.status === "loading") return;
+    if (!intercom || !canSplit) {
+      attemptedSplit.current = true;
+      return;
+    }
+    // Route reconciliation initializes the native Citadel pane after mount.
+    const frame = requestAnimationFrame(() => {
+      attemptedSplit.current = true;
+      splitView = { threadId: intercom, view: { stack, queueTab, selectedCard: selectedCard.current } };
+      // Use structural typing while the optional ratio is newer than the pinned SDK.
+      const options: { split: true; splitFraction: number } = { split: true, splitFraction: 1 / 3 };
+      nav.toThread(intercom, options);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [canSplit, intercom, layout, nav, queueTab, restoredView, sidebar.status, stack, subPath]);
   const markIds = (rows: string[][], routineLeft: number) => {
     const ids = rows.flat();
     if (ids.length === 0) return;
@@ -482,7 +531,11 @@ function HomePage({ subPath }: { subPath?: string }) {
             onDismiss={(decision_id, obligation_id) => act("Dismissing it", rpc.call("dismiss", { decision_id, obligation_id }), refetch)}
             onOpen={(thread) => push({ id: `thread:${thread}`, kind: "thread", title: thread, ref: thread })}
             onRevoke={revoke}
-            onView={(decision_id) => void timed("setViewing", rpc.call("setViewing", { decision_id })).catch(() => {})}
+            initialSelectedCard={restoredView?.selectedCard}
+            onView={(decision_id) => {
+              selectedCard.current = decision_id;
+              void timed("setViewing", rpc.call("setViewing", { decision_id })).catch(() => {});
+            }}
             onPick={(decision_id, option_id, revision, reason, images, answers) => {
               return sendPanelPick(decision_id, option_id, revision, reason, images, answers);
             }}
