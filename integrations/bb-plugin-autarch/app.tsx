@@ -258,11 +258,14 @@ interface CitadelViewState {
   selectedCard: string | null;
 }
 
-// Aleph remounts the page as it moves from the single pane to a split tree.
-// Carry the current view to that mount in this window.
-let splitView: { threadId: string; view: CitadelViewState } | null = null;
+// The renderer's activation counter survives pane remounts, as does this module.
+let lastConsumedActivation = 0;
+let citadelView: { activationId: number; view: CitadelViewState } | null = null;
 
-function HomePage({ subPath = "" }: { subPath?: string }) {
+function HomePage({ subPath = "", experimental_activationId: activationId }: {
+  subPath?: string;
+  experimental_activationId?: number;
+}) {
   const linkTarget = cardOpenTargetFrom(subPath);
   const preselect = linkTarget?.option !== undefined ? {key:linkTarget.key,option:linkTarget.option} : undefined;
   const { rpc, asks, catchup, catchupError, waiting, error, refetch, dropOwed, setLater } = useHomeData();
@@ -279,10 +282,8 @@ function HomePage({ subPath = "" }: { subPath?: string }) {
   const intercom = matches.length === 1 ? matches[0]!.id : null;
   const { isAvailable: canSplit } = experimental_useSidebarThreadSplit(intercom ?? "");
   const [restoredView] = useState(() =>
-    subPath === "" && splitView && layout?.panes.length === 2 &&
-    layout.panes[1]?.threadId === splitView.threadId ? splitView.view : null
+    subPath === "" && citadelView && citadelView.activationId === activationId ? citadelView.view : null
   );
-  const attemptedSplit = useRef(false);
   const selectedCard = useRef(restoredView?.selectedCard ?? null);
   const blocks = useQueue();
   const { excluded, setExcluded } = useProjectFilter();
@@ -353,28 +354,27 @@ function HomePage({ subPath = "" }: { subPath?: string }) {
   const readable = useMemo(() => readableCatchup(catchup, asks?.owed ?? null), [catchup, asks]);
   const [queueTab, setQueueTab] = useState<QueueTab>(restoredView?.queueTab ?? "decide");
   useEffect(() => {
-    if (restoredView && splitView?.view === restoredView) splitView = null;
-    if (attemptedSplit.current) return;
-    if (nav.experimental_supportsThreadSplitFraction !== true ||
-        subPath !== "" || layout !== null || sidebar.status === "error") {
-      attemptedSplit.current = true;
-      return;
-    }
-    if (sidebar.status === "loading") return;
-    if (!intercom || !canSplit) {
-      attemptedSplit.current = true;
+    if (subPath !== "" || activationId === undefined) return;
+    citadelView = { activationId, view: { stack, queueTab, selectedCard: selectedCard.current } };
+  }, [activationId, queueTab, stack, subPath]);
+  useEffect(() => {
+    if (subPath !== "" || activationId === undefined || activationId <= lastConsumedActivation) return;
+    const supported = nav.experimental_supportsThreadSplitFraction === true;
+    if (supported && layout === null && sidebar.status === "loading") return;
+    if (!supported || layout !== null || sidebar.status !== "ready" || !intercom || !canSplit) {
+      lastConsumedActivation = activationId;
       return;
     }
     // Route reconciliation initializes the native Citadel pane after mount.
     const frame = requestAnimationFrame(() => {
-      attemptedSplit.current = true;
-      splitView = { threadId: intercom, view: { stack, queueTab, selectedCard: selectedCard.current } };
+      if (activationId <= lastConsumedActivation) return;
+      lastConsumedActivation = activationId;
       // Use structural typing while the optional ratio is newer than the pinned SDK.
       const options: { split: true; splitFraction: number } = { split: true, splitFraction: 1 / 3 };
       nav.toThread(intercom, options);
     });
     return () => cancelAnimationFrame(frame);
-  }, [canSplit, intercom, layout, nav, queueTab, restoredView, sidebar.status, stack, subPath]);
+  }, [activationId, canSplit, intercom, layout, nav, sidebar.status, subPath]);
   const markIds = (rows: string[][], routineLeft: number) => {
     const ids = rows.flat();
     if (ids.length === 0) return;
@@ -538,6 +538,9 @@ function HomePage({ subPath = "" }: { subPath?: string }) {
             initialSelectedCard={restoredView?.selectedCard}
             onView={(decision_id) => {
               selectedCard.current = decision_id;
+              if (citadelView && citadelView.activationId === activationId) {
+                citadelView.view.selectedCard = decision_id;
+              }
               void timed("setViewing", rpc.call("setViewing", { decision_id })).catch(() => {});
             }}
             onPick={(decision_id, option_id, revision, reason, images, answers) => {
