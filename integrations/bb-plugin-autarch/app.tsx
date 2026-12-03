@@ -11,7 +11,10 @@
 // `npm install` once before `bb plugin build`.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { definePluginApp, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  definePluginApp, experimental_useSidebarThreads, experimental_useSidebarThreadSplit,
+  useBbNavigate, useRealtime, useRpc, useSidebarSplitLayout,
+} from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "./server";
 import { AsksPanel, isDestructiveOption, PickController, imagesSig, pickOutcome, laterOutcome, withoutPicked, withLater } from "./ui/asks.js";
 import { DocReaderHost, type DocReaderApi, type DocResultT } from "./ui/docreader.js";
@@ -249,11 +252,39 @@ function useNote(rpc: ReturnType<typeof useRpc<typeof rpcContract>>, onChanged: 
   );
 }
 
-function HomePage({ subPath }: { subPath?: string }) {
+interface CitadelViewState {
+  stack: StackState;
+  queueTab: QueueTab;
+  selectedCard: string | null;
+}
+
+// The renderer's activation counter survives pane remounts, as does this module.
+let lastConsumedActivation = 0;
+let citadelView: { activationId: number; view: CitadelViewState } | null = null;
+
+function HomePage({ subPath = "", experimental_activationId: activationId }: {
+  subPath?: string;
+  experimental_activationId?: number;
+}) {
   const linkTarget = cardOpenTargetFrom(subPath);
   const preselect = linkTarget?.option !== undefined ? {key:linkTarget.key,option:linkTarget.option} : undefined;
   const { rpc, asks, catchup, catchupError, waiting, error, refetch, dropOwed, setLater } = useHomeData();
-  const nav = useBbNavigate();
+  // The runtime capability is newer than the pinned SDK.
+  const nav: ReturnType<typeof useBbNavigate> & {
+    experimental_supportsThreadSplitFraction?: true;
+  } = useBbNavigate();
+  const sidebar = experimental_useSidebarThreads();
+  const layout = useSidebarSplitLayout();
+  const projects = sidebar.projects.filter(project => project.name === "Autarch");
+  const matches = projects.length === 1 ? sidebar.threads.filter(thread =>
+    thread.projectId === projects[0]!.id && thread.title === "Masaq' | intercom" && !thread.isArchived
+  ) : [];
+  const intercom = matches.length === 1 ? matches[0]!.id : null;
+  const { isAvailable: canSplit } = experimental_useSidebarThreadSplit(intercom ?? "");
+  const [restoredView] = useState(() =>
+    subPath === "" && citadelView && citadelView.activationId === activationId ? citadelView.view : null
+  );
+  const selectedCard = useRef(restoredView?.selectedCard ?? null);
   const blocks = useQueue();
   const { excluded, setExcluded } = useProjectFilter();
   const rootRuns = useRootRuns(rpc);
@@ -261,7 +292,7 @@ function HomePage({ subPath }: { subPath?: string }) {
   const { error: actionError, act } = useActionError();
   const conversation = useConversationApi(rpc);
   const docs = useDocReaderApi(rpc);
-  const [stack, setStack] = useState<StackState>({ panels: [ROOT_PANEL], width: "third" });
+  const [stack, setStack] = useState<StackState>(restoredView?.stack ?? { panels: [ROOT_PANEL], width: "third" });
   useEffect(() => forgetClassicTabs(() => localStorage), []);
   // Phones get the inbox layout; "Full view" keeps the desktop layout on this device until the page is reopened.
   const phone = useIsPhone();
@@ -321,7 +352,29 @@ function HomePage({ subPath }: { subPath?: string }) {
   const notices = useMemo(() => catchup.filter((c) => c.kind === "notice"), [catchup]);
   // A "Waiting for you" row for an ask that is set aside (Later or on hold) is not waiting; its tab already lists it.
   const readable = useMemo(() => readableCatchup(catchup, asks?.owed ?? null), [catchup, asks]);
-  const [queueTab, setQueueTab] = useState<QueueTab>("decide");
+  const [queueTab, setQueueTab] = useState<QueueTab>(restoredView?.queueTab ?? "decide");
+  useEffect(() => {
+    if (subPath !== "" || activationId === undefined) return;
+    citadelView = { activationId, view: { stack, queueTab, selectedCard: selectedCard.current } };
+  }, [activationId, queueTab, stack, subPath]);
+  useEffect(() => {
+    if (subPath !== "" || activationId === undefined || activationId <= lastConsumedActivation) return;
+    const supported = nav.experimental_supportsThreadSplitFraction === true;
+    if (supported && layout === null && sidebar.status === "loading") return;
+    if (!supported || layout !== null || sidebar.status !== "ready" || !intercom || !canSplit) {
+      lastConsumedActivation = activationId;
+      return;
+    }
+    // Route reconciliation initializes the native Citadel pane after mount.
+    const frame = requestAnimationFrame(() => {
+      if (activationId <= lastConsumedActivation) return;
+      lastConsumedActivation = activationId;
+      // Use structural typing while the optional ratio is newer than the pinned SDK.
+      const options: { split: true; splitFraction: number } = { split: true, splitFraction: 1 / 3 };
+      nav.toThread(intercom, options);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activationId, canSplit, intercom, layout, nav, sidebar.status, subPath]);
   const markIds = (rows: string[][], routineLeft: number) => {
     const ids = rows.flat();
     if (ids.length === 0) return;
@@ -482,7 +535,14 @@ function HomePage({ subPath }: { subPath?: string }) {
             onDismiss={(decision_id, obligation_id) => act("Dismissing it", rpc.call("dismiss", { decision_id, obligation_id }), refetch)}
             onOpen={(thread) => push({ id: `thread:${thread}`, kind: "thread", title: thread, ref: thread })}
             onRevoke={revoke}
-            onView={(decision_id) => void timed("setViewing", rpc.call("setViewing", { decision_id })).catch(() => {})}
+            initialSelectedCard={restoredView?.selectedCard}
+            onView={(decision_id) => {
+              selectedCard.current = decision_id;
+              if (citadelView && citadelView.activationId === activationId) {
+                citadelView.view.selectedCard = decision_id;
+              }
+              void timed("setViewing", rpc.call("setViewing", { decision_id })).catch(() => {});
+            }}
             onPick={(decision_id, option_id, revision, reason, images, answers) => {
               return sendPanelPick(decision_id, option_id, revision, reason, images, answers);
             }}

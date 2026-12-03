@@ -471,9 +471,9 @@ export function optionEffect(o: { kind: string; instruction?: string; reversible
 }
 
 /** The Decide queue: a short row per ask on the left, the selected ask in full on the right (below when narrow). */
-export function DecideQueue({ owed, onPick, onOpen, nowMs, onNote, onLater, onView, preselect }: { owed: OwedAsk[]; onPick: OnPick; onOpen: (thread: string) => void; nowMs: number; onNote?: OnNote; onLater?: OnLater; onView?: (decisionId: string | null) => void; preselect?: CardPreselect }) {
+export function DecideQueue({ owed, onPick, onOpen, nowMs, onNote, onLater, onView, preselect, initialSelectedCard = null }: { owed: OwedAsk[]; onPick: OnPick; onOpen: (thread: string) => void; nowMs: number; onNote?: OnNote; onLater?: OnLater; onView?: (decisionId: string | null) => void; preselect?: CardPreselect; initialSelectedCard?: string | null }) {
   owed = orderedGroups(owed);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState(initialSelectedCard);
   // When the card on screen leaves the list (answered, set aside), show the one that was below it, else the one above
   // (bead mk-c0mka). `seen` is the list and card as of the last render, so the position is that of the list as it was; cards
   // that came or went since do not move it. Adjusted during render, so the new card paints in the same frame as the old one goes.
@@ -610,7 +610,7 @@ export function owedTasks(data: AsksData): Set<string> {
   return new Set(data.owed.map((o) => o.task_id).filter((t): t is string => typeof t === "string"));
 }
 
-export function AsksPanel({ part, data, onPick, onOpen, onRevoke, onDismiss, onNote, onLater, onView, preselect, hideHeld, emptyText, nowMs = Date.now() }: { /** Which part of the panel shows: the decide list alone, or Later alone. Unset shows both, as a card-key link does. */ part?: "decide" | "later"; hideHeld?: boolean; /** What an empty list says, in place of its own words: the project filter uses it when it emptied the list. */ emptyText?: string; data: AsksData; onPick: OnPick; onOpen: (thread: string) => void; onRevoke?: (approvalId: string) => void; onDismiss?: (decisionId: string, obligationId: string) => void; onNote?: OnNote; onLater?: OnLater; onView?: (decisionId: string | null) => void; preselect?: CardPreselect; nowMs?: number }) {
+export function AsksPanel({ part, data, onPick, onOpen, onRevoke, onDismiss, onNote, onLater, onView, preselect, initialSelectedCard, hideHeld, emptyText, nowMs = Date.now() }: { /** Which part of the panel shows: the decide list alone, or Later alone. Unset shows both, as a card-key link does. */ part?: "decide" | "later"; hideHeld?: boolean; /** What an empty list says, in place of its own words: the project filter uses it when it emptied the list. */ emptyText?: string; data: AsksData; onPick: OnPick; onOpen: (thread: string) => void; onRevoke?: (approvalId: string) => void; onDismiss?: (decisionId: string, obligationId: string) => void; onNote?: OnNote; onLater?: OnLater; onView?: (decisionId: string | null) => void; preselect?: CardPreselect; initialSelectedCard?: string | null; nowMs?: number }) {
   // In the Queue the held cards show under "Blocked on others"; shown here only on a card-key link.
   const held = hideHeld ? [] : data.owed.filter((o) => o.held);
   // Later cards leave the Decide list for their own group below it; a held card stays held even if it was also set aside.
@@ -631,7 +631,7 @@ export function AsksPanel({ part, data, onPick, onOpen, onRevoke, onDismiss, onN
         <section key={s.key} data-section={s.key}>
           {!part || s.key !== "decide" ? <h2 className="mb-2 text-xs font-semibold uppercase text-muted-foreground">{`${s.title} (${s.items.length})`}</h2> : null}
           {s.key === "decide" ? (
-            <DecideQueue preselect={preselect} owed={live.owed} onPick={onPick} onOpen={onOpen} nowMs={nowMs} {...(onNote ? { onNote } : {})} {...(onLater ? { onLater } : {})} {...(onView ? { onView } : {})} />
+            <DecideQueue preselect={preselect} initialSelectedCard={initialSelectedCard} owed={live.owed} onPick={onPick} onOpen={onOpen} nowMs={nowMs} {...(onNote ? { onNote } : {})} {...(onLater ? { onLater } : {})} {...(onView ? { onView } : {})} />
           ) : (
             <div className="space-y-3">
               {s.items.map((i) => (
