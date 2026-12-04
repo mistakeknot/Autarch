@@ -17,6 +17,7 @@ const (
 	prTargetJSON         = `{"head":"` + prTargetHead + `","number":42,"repo":"fixture/example"}`
 	prTargetReader       = `{"schema":1,"pr_target":[1]}`
 	prTargetLegacyReader = `{"schema":1,"expected_outcome":[1]}`
+	prTargetV2OnlyReader = `{"schema":1,"pr_target":[2]}`
 )
 
 func prTargetFixture(t *testing.T) (*memBB, *CardFiler, CardRequest, *BBResult) {
@@ -65,8 +66,12 @@ func assertPRTargetCard(t *testing.T, desc string) Card {
 }
 
 func TestPRTargetHeldRelease(t *testing.T) {
-	for _, name := range []string{"capability retained", "capability lost then restored"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct{ name, incompatibleReader string }{
+		{"capability retained", ""},
+		{"capability lost then restored", prTargetLegacyReader},
+		{"v2-only reader then v1 restored", prTargetV2OnlyReader},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			bb, f, req, capability := prTargetFixture(t)
 			req.Ask["pr_target"] = json.RawMessage(prTargetJSON)
@@ -80,9 +85,9 @@ func TestPRTargetHeldRelease(t *testing.T) {
 				t.Fatalf("want an unattempted hold and one admission probe: %+v, calls %v", queued, bb.calls)
 			}
 			probes := bb.count("home", "capabilities")
-			if name == "capability lost then restored" {
+			if tc.incompatibleReader != "" {
 				before := prTargetFilingBytes(t, f)
-				*capability = BBResult{Stdout: []byte(prTargetLegacyReader)}
+				*capability = BBResult{Stdout: []byte(tc.incompatibleReader)}
 				report, err := f.ReleaseDetailed(ctx)
 				if !errors.Is(err, ErrHomeDown) || !strings.Contains(report.Failures[req.Key], "pr_target reader capability v1 unavailable") || len(report.Groups) != 0 {
 					t.Fatalf("want held-release refusal for PR support: %+v, %v", report, err)
@@ -167,18 +172,20 @@ func TestPRTargetOnlyEditThroughWriter(t *testing.T) {
 	before := prTargetFilingBytes(t, f)
 	req.Key = "fixture-pr-edit"
 	req.Ask["pr_target"] = json.RawMessage(prTargetJSON)
-	*capability = BBResult{Stdout: []byte(prTargetLegacyReader)}
-	if _, err := f.FileOrUpdateCard(ctx, req, ""); !errors.Is(err, ErrHomeDown) || !strings.Contains(err.Error(), "pr_target reader capability v1 unavailable") {
-		t.Fatalf("want PR capability refusal for metadata-only edit: %v", err)
-	}
-	if !bytes.Equal(prTargetFilingBytes(t, f), before) || bb.tasks[0].Desc != original ||
-		bb.count("tasks", "create") != 1 || bb.count("tasks", "update") != 0 || bb.count("tasks", "comment") != 1 || bb.count("home", "capabilities") != 1 {
-		t.Fatalf("refused edit changed the existing card or filing state: %v", bb.calls)
+	for i, reader := range []string{prTargetLegacyReader, prTargetV2OnlyReader} {
+		*capability = BBResult{Stdout: []byte(reader)}
+		if _, err := f.FileOrUpdateCard(ctx, req, ""); !errors.Is(err, ErrHomeDown) || !strings.Contains(err.Error(), "pr_target reader capability v1 unavailable") {
+			t.Fatalf("want PR capability refusal for metadata-only edit with reader %s: %v", reader, err)
+		}
+		if !bytes.Equal(prTargetFilingBytes(t, f), before) || bb.tasks[0].Desc != original ||
+			bb.count("tasks", "create") != 1 || bb.count("tasks", "update") != 0 || bb.count("tasks", "comment") != 1 || bb.count("home", "capabilities") != i+1 {
+			t.Fatalf("refused edit with reader %s changed the existing card or filing state: %v", reader, bb.calls)
+		}
 	}
 	*capability = BBResult{Stdout: []byte(prTargetReader)}
 	updated, err := f.FileOrUpdateCard(ctx, req, "")
 	if err != nil || !updated.Updated || updated.ID != first.ID || bb.count("tasks", "create") != 1 ||
-		bb.count("tasks", "update") != 1 || bb.count("tasks", "comment") != 1 || bb.count("home", "capabilities") != 2 {
+		bb.count("tasks", "update") != 1 || bb.count("tasks", "comment") != 1 || bb.count("home", "capabilities") != 3 {
 		t.Fatalf("want one in-place edit after capability recovery: %+v, %v, calls %v", updated, err, bb.calls)
 	}
 	card := assertPRTargetCard(t, bb.tasks[0].Desc)
