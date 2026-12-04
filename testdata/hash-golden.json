@@ -1116,5 +1116,31 @@
       "normalized": "{\"ask_key\":\"colour?\",\"asker\":\"thread\",\"kind\":\"decide\",\"options\":[{\"id\":\"a\",\"instruction\":\"  Use blue.\\nExactly.  \",\"kind\":\"instruction\",\"label\":\"Blue\",\"on_pick\":{\"reversible\":true,\"ruling\":{\"bead\":null,\"under\":[]},\"schema\":1,\"subject\":{\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"kind\":\"github-pr\",\"number\":7,\"repo\":\"sample/repo\"},\"target_thread\":\"thr_target\"}},{\"id\":\"b\",\"kind\":\"ruling-only\",\"label\":\"Wait\"}],\"project\":\"sample\",\"project_root\":\"/sample\",\"question\":\"Colour?\",\"request_id\":\"da42c7d88a13674d43460bb68b5eba9815e87858cfdcaa410bde0a171e6128fc\",\"thread\":\"thr_asker\",\"v\":1}",
       "h5": "ff36eb86c81e45bfb8d19047d977952c5393f1888b7af5499d0f855fe7a2a81d"
     }
+  },
+  {
+    "name": "pr_target verified head",
+    "description": "Merge the fixture PR?\nRequest: sample sha256:0123456789abcdef\n```home-ask\n{\"options\":[{\"id\":\"merge\",\"kind\":\"ruling-only\",\"label\":\"Merge\"},{\"id\":\"hold\",\"kind\":\"ruling-only\",\"label\":\"Hold\"}],\"pr_target\":{\"head\":\"0123456789abcdef0123456789abcdef01234567\",\"number\":42,\"repo\":\"sample/repo\"},\"project\":\"sample\",\"project_root\":\"/sample\",\"question\":\"Merge the fixture PR?\",\"schema\":\"home-ask/v2\"}\n```",
+    "thread": "thr_fixture",
+    "expected": {
+      "h1": "d8586fddd60713fc",
+      "identity": "690af1fcee3cbd07793c068a12e289b217a13e11d85aa7aaa7b397709c00f76f",
+      "revision": "3d36d92de1748901449daf022119191f03198f2014988fec085ddaf8eeee0343",
+      "semantic_digest": "",
+      "normalized": "{\"ask_key\":\"merge the fixture pr?\",\"asker\":\"thread\",\"kind\":\"decide\",\"options\":[{\"id\":\"merge\",\"kind\":\"ruling-only\",\"label\":\"Merge\"},{\"id\":\"hold\",\"kind\":\"ruling-only\",\"label\":\"Hold\"}],\"pr_target\":{\"head\":\"0123456789abcdef0123456789abcdef01234567\",\"number\":42,\"repo\":\"sample/repo\"},\"project\":\"sample\",\"project_root\":\"/sample\",\"question\":\"Merge the fixture PR?\",\"request_id\":\"690af1fcee3cbd07793c068a12e289b217a13e11d85aa7aaa7b397709c00f76f\",\"thread\":\"thr_fixture\",\"v\":1}",
+      "h5": "6f0d47bdbc3874532556c59870680a1c780067edf7338d8b6dbbcc9bf7642d68"
+    }
+  },
+  {
+    "name": "pr_target verified head changed",
+    "description": "Merge the fixture PR?\nRequest: sample sha256:0123456789abcdef\n```home-ask\n{\"options\":[{\"id\":\"merge\",\"kind\":\"ruling-only\",\"label\":\"Merge\"},{\"id\":\"hold\",\"kind\":\"ruling-only\",\"label\":\"Hold\"}],\"pr_target\":{\"head\":\"1123456789abcdef0123456789abcdef01234567\",\"number\":42,\"repo\":\"sample/repo\"},\"project\":\"sample\",\"project_root\":\"/sample\",\"question\":\"Merge the fixture PR?\",\"schema\":\"home-ask/v2\"}\n```",
+    "thread": "thr_fixture",
+    "expected": {
+      "h1": "fae9f1c739db41de",
+      "identity": "33f506e1b5527555b3ebd82471184ea543881e7a62e8c10e0751826e72d78d88",
+      "revision": "b29832f2fd5f5e8e4a3131e3272d621a0e0ea22d4b4069978188837095579386",
+      "semantic_digest": "",
+      "normalized": "{\"ask_key\":\"merge the fixture pr?\",\"asker\":\"thread\",\"kind\":\"decide\",\"options\":[{\"id\":\"merge\",\"kind\":\"ruling-only\",\"label\":\"Merge\"},{\"id\":\"hold\",\"kind\":\"ruling-only\",\"label\":\"Hold\"}],\"pr_target\":{\"head\":\"1123456789abcdef0123456789abcdef01234567\",\"number\":42,\"repo\":\"sample/repo\"},\"project\":\"sample\",\"project_root\":\"/sample\",\"question\":\"Merge the fixture PR?\",\"request_id\":\"33f506e1b5527555b3ebd82471184ea543881e7a62e8c10e0751826e72d78d88\",\"thread\":\"thr_fixture\",\"v\":1}",
+      "h5": "cedcfea66f7a4418afca31b7af0cdd8697a5e646fac1e51671e86b2b0f4ed7cc"
+    }
   }
 ]
