@@ -71,6 +71,7 @@ type Question struct {
 // Ask is the filing request for every caller.
 type Ask struct {
 	ReviewBy json.RawMessage `json:"review_by,omitempty"`
+	PRTarget json.RawMessage `json:"pr_target,omitempty"`
 	// These filing attributes are outside the normalized ask hashes.
 	Urgent         bool       `json:"urgent,omitempty"`
 	KeepList       string     `json:"keep_list,omitempty"`
@@ -158,6 +159,9 @@ func parseAskSource(data []byte, requireStopped, cardSource bool) (Ask, error) {
 			}
 			if strings.EqualFold(k, "review_by") && (k != "review_by" || !cardSource) {
 				return Ask{}, errors.New("review_by requires card source and exact spelling")
+			}
+			if strings.EqualFold(k, "pr_target") && (k != "pr_target" || !cardSource) {
+				return Ask{}, errors.New("pr_target requires card source and exact spelling")
 			}
 			if strings.EqualFold(k, "stopped") {
 				if k != "stopped" {
@@ -507,6 +511,14 @@ func normalize(in Ask) (Ask, []Problem) {
 		ps.add("evidence", err.Error())
 	}
 	a := in
+	if len(in.PRTarget) > 0 {
+		var target any
+		if err := json.Unmarshal(in.PRTarget, &target); err != nil {
+			ps.add("pr_target", err.Error())
+		} else if err := validateOutcomeTarget("merge", map[string]any{"prs": []any{target}}); err != nil {
+			ps.add("pr_target", err.Error())
+		}
+	}
 	if len(in.ReviewBy) > 0 {
 		var date string
 		_ = json.Unmarshal(in.ReviewBy, &date)
@@ -975,6 +987,9 @@ func bodyNode(a Ask) map[string]any {
 	if len(a.ReviewBy) > 0 {
 		node["review_by"] = cardMetadataNode(a.ReviewBy)
 	}
+	if len(a.PRTarget) > 0 {
+		node["pr_target"] = cardMetadataNode(a.PRTarget)
+	}
 	return node
 }
 
@@ -1029,6 +1044,9 @@ func Revision(a Ask) string {
 	}
 	if len(n.ReviewBy) > 0 {
 		node["review_by"] = cardMetadataNode(n.ReviewBy)
+	}
+	if len(n.PRTarget) > 0 {
+		node["pr_target"] = cardMetadataNode(n.PRTarget)
 	}
 	return hashOf(node)
 }

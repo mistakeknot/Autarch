@@ -27,6 +27,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -430,32 +431,45 @@ func prepareOutcomeMetadata(ask map[string]any, askFile []byte) (bool, error) {
 	return hasReview || updated != nil, nil
 }
 
-// PreflightExpectedOutcome checks reader support before authoring card metadata.
+// preflightCardMetadata checks reader support before authoring card metadata.
 // A plain request makes no capability call.
-func (f *CardFiler) PreflightExpectedOutcome(ctx context.Context, req CardRequest) error {
+func (f *CardFiler) preflightCardMetadata(ctx context.Context, req CardRequest) error {
 	participates, err := prepareOutcomeMetadata(maps.Clone(req.Ask), nil)
-	if err != nil || !participates {
+	if err != nil {
 		return err
 	}
-	return f.checkExpectedOutcomeReader(ctx, req.Thread)
+	return f.checkCardMetadataReader(ctx, req, participates)
 }
 
-func (f *CardFiler) checkExpectedOutcomeReader(ctx context.Context, thread string) error {
+func hasPRTarget(req CardRequest) bool {
+	_, ok := req.Ask["pr_target"]
+	return ok
+}
+
+func (f *CardFiler) checkCardMetadataReader(ctx context.Context, req CardRequest, authorsOutcome bool) error {
+	var fields []string
+	if authorsOutcome {
+		fields = append(fields, "expected_outcome")
+	}
+	if hasPRTarget(req) {
+		fields = append(fields, "pr_target")
+	}
+	if len(fields) == 0 {
+		return nil
+	}
 	var caps map[string]json.RawMessage
-	if err := f.call(ctx, thread, &caps, "home", "capabilities", "--json"); err != nil {
+	if err := f.call(ctx, req.Thread, &caps, "home", "capabilities", "--json"); err != nil {
 		return err
 	}
 	var schema int
-	var versions []int
-	if json.Unmarshal(caps["schema"], &schema) == nil && schema == 1 &&
-		json.Unmarshal(caps["expected_outcome"], &versions) == nil {
-		for _, version := range versions {
-			if version == 1 {
-				return nil
-			}
+	_ = json.Unmarshal(caps["schema"], &schema)
+	for _, field := range fields {
+		var versions []int
+		if schema != 1 || json.Unmarshal(caps[field], &versions) != nil || !slices.Contains(versions, 1) {
+			return fmt.Errorf("%w: %s reader capability v1 unavailable", ErrHomeDown, field)
 		}
 	}
-	return fmt.Errorf("%w: expected_outcome reader capability v1 unavailable", ErrHomeDown)
+	return nil
 }
 
 // CheckRequestKey refuses a Request key the card's Request line cannot carry. A card without a

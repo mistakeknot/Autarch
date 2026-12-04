@@ -35,7 +35,7 @@ func (g *ghStub) run(_ context.Context, args ...string) ([]byte, error) {
 		if g.rawBase != "" {
 			return []byte(g.rawBase), nil
 		}
-		return []byte(`{"baseRefName":"` + g.base + `"}`), nil
+		return []byte(`{"baseRefName":"` + g.base + `","headRefOid":"` + fixturePRHead + `"}`), nil
 	case strings.HasPrefix(joined, "repo view github.com/o/r --json defaultBranchRef"):
 		if g.defErr {
 			return nil, errors.New("gh: repo not found")
@@ -66,6 +66,9 @@ const mergeAskJSON = `{"project":"autarch","project_root":"/srv/autarch","questi
 func fileMerge(t *testing.T, s *stubBB, body string, extra ...string) (string, error) {
 	t.Helper()
 	t.Setenv("BB_THREAD_ID", "thread-x")
+	if s.expectedOutcomeCapability == "" {
+		s.expectedOutcomeCapability = fixturePRCapabilities
+	}
 	args := append([]string{"file", "--project", "P1", "--title", "Merge?", "--ask-file", writeMergeAsk(t, body)}, extra...)
 	return runNeedsMk(t, s, args...)
 }
@@ -141,6 +144,81 @@ func TestNeedsMkPRFlagChecksTheBaseWithoutMergeOption(t *testing.T) {
 }
 
 const plainAskJSON = `{"project":"autarch","project_root":"/srv/autarch","question":"Ship it?","options":[{"id":"a","label":"A","kind":"ruling-only"},{"id":"b","label":"B","kind":"ruling-only"}]}`
+
+const fixturePRHead = "58814293aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const fixturePRURL = "https://github.com/o/r/pull/211"
+const fixturePRCapabilities = `{"schema":1,"pr_target":[1],"expected_outcome":[1]}`
+
+func TestNeedsMkVerifiedPRTargetWriter(t *testing.T) {
+	useGH(t, &ghStub{base: "main", def: "main"})
+	const typed = `{"schema":1,"kind":"merge","target":{"prs":[{"repo":"o/r","number":211,"head":"` + fixturePRHead + `"}]},"by_when":{"after_seconds":7200}}`
+	typedAsk := strings.Replace(plainAskJSON, `"label":"A"`, `"label":"A","expected_outcome":`+typed, 1)
+	cases := []struct {
+		name, body string
+		flag       bool
+	}{
+		{"flag-only", plainAskJSON, true},
+		{"flag-and-typed", typedAsk, true},
+		{"typed-only", typedAsk, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &stubBB{expectedOutcomeCapability: fixturePRCapabilities}
+			args := []string{"--request", "fixture-" + tc.name}
+			if tc.flag {
+				args = append(args, "--pr", fixturePRURL)
+			}
+			if _, err := fileMerge(t, s, tc.body, args...); err != nil {
+				t.Fatal(err)
+			}
+			target := `"pr_target":{"head":"` + fixturePRHead + `","number":211,"repo":"o/r"}`
+			if strings.Contains(s.desc, target) != tc.flag {
+				t.Fatalf("unexpected PR binding in filed description:\n%s", s.desc)
+			}
+			if strings.Contains(s.desc, `"expected_outcome"`) != (tc.name != "flag-only") {
+				t.Fatalf("option outcome changed:\n%s", s.desc)
+			}
+			path := filepath.Join("../../testdata/pr-target-writer", tc.name+".md")
+			want, err := os.ReadFile(path)
+			if err != nil || string(want) != s.desc {
+				t.Fatalf("writer fixture %s differs (%v):\n%s", path, err, s.desc)
+			}
+		})
+	}
+}
+
+func TestNeedsMkVerifiedPRTargetRefusals(t *testing.T) {
+	const otherHead = "58814293bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const outcome = `{"schema":1,"kind":"merge","target":{"prs":[{"repo":"o/r","number":211,"head":"` + fixturePRHead + `"}]}}`
+	const onPick = `{"id":"a","label":"A","kind":"instruction","instruction":"Read the changes.","on_pick":{"schema":1,"target_thread":"thr_a","reversible":true,"subject":{"kind":"github-pr","repo":"o/r","number":211,"head":"` + otherHead + `"},"ruling":{"bead":null,"under":[]}}}`
+	typed := strings.Replace(plainAskJSON, `"label":"A"`, `"label":"A","expected_outcome":`+outcome, 1)
+	tests := []struct {
+		name, body, rawBase, capability, want string
+	}{
+		{"missing head", plainAskJSON, `{"baseRefName":"main"}`, "", "no full head"},
+		{"short head", plainAskJSON, `{"baseRefName":"main","headRefOid":"58814293"}`, "", "no full head"},
+		{"other repo", strings.Replace(typed, `"o/r"`, `"o/q"`, 1), "", "", "conflicts with expected_outcome"},
+		{"other number", strings.Replace(typed, "211", "212", 1), "", "", "conflicts with expected_outcome"},
+		{"other head", strings.Replace(typed, fixturePRHead, otherHead, 1), "", "", "conflicts with expected_outcome"},
+		{"multiple targets", strings.Replace(typed, `}]}`, `},{"repo":"o/r","number":212,"head":"`+fixturePRHead+`"}]}`, 1), "", "", "conflicts with expected_outcome"},
+		{"conflicting on-pick", strings.Replace(plainAskJSON, `{"id":"a","label":"A","kind":"ruling-only"}`, onPick, 1), "", "", "conflicts with on_pick"},
+		{"old reader", plainAskJSON, "", `{"schema":1,"expected_outcome":[1]}`, "pr_target reader capability v1 unavailable"},
+		{"label pins another head", strings.Replace(mergeAskJSON, "58814293", otherHead, 1), "", "", "head conflicts"},
+		{"caller metadata", strings.Replace(plainAskJSON, `"question":`, `"pr_target":null,"question":`, 1), "", "", "recorded from --pr"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			useGH(t, &ghStub{base: "main", def: "main", rawBase: tc.rawBase})
+			for _, args := range [][]string{{"--pr", fixturePRURL}, {"--pr", fixturePRURL, "--check"}} {
+				s := &stubBB{expectedOutcomeCapability: tc.capability}
+				_, err := fileMerge(t, s, tc.body, args...)
+				if err == nil || !strings.Contains(err.Error(), tc.want) || len(writeCalls(s)) != 0 {
+					t.Fatalf("wanted %q before writes, got %v, %v", tc.want, err, s.calls)
+				}
+			}
+		})
+	}
+}
 
 func TestNeedsMkMergeAskRefusedWhenGHFailsOrPRUnknown(t *testing.T) {
 	g := &ghStub{fail: true}

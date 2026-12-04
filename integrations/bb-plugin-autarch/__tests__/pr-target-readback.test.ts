@@ -1,0 +1,65 @@
+import { readFileSync } from "node:fs";
+import { afterEach, expect, it } from "vitest";
+import { readStoredAsk } from "../askbody.js";
+import { Asks } from "../asks.js";
+import { Catchup } from "../catchup.js";
+import { homeCli } from "../cli.js";
+import { cleanupEnvs, rig, T1 } from "./card-rig.js";
+
+afterEach(cleanupEnvs);
+
+const target = { repo: "o/r", number: 211, head: "58814293" + "a".repeat(32) };
+const outcome = { schema: 1, kind: "merge", target: { prs: [target] }, by_when: { after_seconds: 7200 } };
+
+it.each(["flag-only", "flag-and-typed", "typed-only", "old-card"])(
+  "retains the Go writer's %s card through Home restart",
+  async name => {
+    const r = rig({ projects: ["autarch"], projectName: "autarch" });
+    const fixture = name === "old-card" ? "flag-only" : name;
+    let description = readFileSync(new URL(`../../../testdata/pr-target-writer/${fixture}.md`, import.meta.url), "utf8")
+      .replace('"/srv/autarch"', JSON.stringify(r.env.roots.autarch));
+    if (name === "old-card") {
+      description = description.replace(/"pr_target":\{[^}]+\},/, "").replace("fixture-flag-only", "fixture-old-card");
+    }
+    const task = r.fake.addTask(r.tp.id, { labelIds: [r.label.id], title: "Ship it?", description });
+    r.fake.addComment(task.id, { threadId: "thread-x", createdAt: T1 });
+    await r.poll();
+    expect(r.gens(task.id)).toHaveLength(1);
+    r.restart();
+    const cli = homeCli({
+      svc: r.svc, asks: new Asks(r.svc), catchup: new Catchup(r.svc, r.dele),
+      rule: () => { throw new Error("unexpected rule"); }, isVizier: () => false,
+    });
+    const result = await cli.run(["get", "--request", `fixture-${name}`, "--json"], {});
+    expect(result.exitCode).toBe(0);
+    const view = JSON.parse(result.stdout!);
+    expect(view).toMatchObject({ status: "registered", task_id: task.id, generation: 1, state: "open" });
+    const row = r.gens(task.id)[0];
+    const ask = readStoredAsk(row.body_json, "card")!;
+    const bound = name.startsWith("flag-") ? target : undefined;
+    expect(view.pr_target).toEqual(bound);
+    expect(ask.pr_target).toEqual(bound);
+    expect(ask.options?.map(o => [o.id, o.kind, o.label, o.expected_outcome])).toEqual([
+      ["a", "ruling-only", "A", name.endsWith("typed") || name === "typed-only" ? outcome : undefined],
+      ["b", "ruling-only", "B", undefined],
+    ]);
+  },
+);
+
+it("retains both generations when only the verified head moves", async () => {
+  const r = rig({ projects: ["autarch"], projectName: "autarch" });
+  const description = readFileSync(new URL("../../../testdata/pr-target-writer/flag-only.md", import.meta.url), "utf8")
+    .replace('"/srv/autarch"', JSON.stringify(r.env.roots.autarch));
+  const task = r.fake.addTask(r.tp.id, { labelIds: [r.label.id], title: "Ship it?", description });
+  r.fake.addComment(task.id, { threadId: "thread-x", createdAt: T1 });
+  await r.poll();
+  const nextHead = "b".repeat(40);
+  r.edit(task, { description: description.replace(target.head, nextHead) });
+  await r.poll();
+  r.restart();
+  const rows = r.gens(task.id);
+  expect(rows.map(row => readStoredAsk(row.body_json, "card")?.pr_target)).toEqual([
+    target, { ...target, head: nextHead },
+  ]);
+  expect(new Set(rows.map(row => row.revision)).size).toBe(2);
+});
