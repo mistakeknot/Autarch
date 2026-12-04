@@ -7,6 +7,7 @@
 // or closed, 1 anything else.
 import { expectedOutcomeReaderVersions, homeMethods, verbSummary } from "./contract.js";
 import { groupMoves } from "./moveexport.js";
+import { readStoredAsk } from "./askbody.js";
 import { cliCommand, defineCli, type PluginCliResult } from "@get-bb/plugin-sdk";
 import type { Asks, LifecycleResult } from "./asks.js";
 import type { Catchup } from "./catchup.js";
@@ -71,10 +72,12 @@ export function homeCli(p: HomeCliParts) {
   const cardView = (taskId: string) => {
     const c = svc.store.db.prepare("SELECT task_id, project_id, card_key, title, state, asking_thread, routing_mode FROM cards WHERE task_id = ?").get(taskId) as (Record<string, unknown> & { project_id: string }) | undefined;
     if (!c) return undefined;
-    const g = svc.store.db.prepare("SELECT id, generation FROM decisions WHERE task_id = ? ORDER BY generation DESC LIMIT 1").get(taskId) as { id: string; generation: number } | undefined;
+    const g = svc.store.db.prepare("SELECT id, generation, body_json FROM decisions WHERE task_id = ? ORDER BY generation DESC LIMIT 1").get(taskId) as { id: string; generation: number; body_json: string } | undefined;
+    const prTarget = g && readStoredAsk(g.body_json, "card")?.pr_target;
     // time_to_answer is additive: null for a card whose ask never carried urgency "blocker" and so never pushed.
     const urgent = g ? (svc.store.db.prepare("SELECT 1 AS x FROM decisions WHERE task_id = ? AND urgency = 'blocker' LIMIT 1").get(taskId) as { x: number } | undefined) : undefined;
-    return { ...c, decision_id: g?.id ?? null, generation: g?.generation ?? null, decision_state: g ? state(g.id) ?? null : null, time_to_answer: g && urgent ? svc.timeToAnswer(g.id) ?? null : null };
+    return { ...c, decision_id: g?.id ?? null, generation: g?.generation ?? null, decision_state: g ? state(g.id) ?? null : null, time_to_answer: g && urgent ? svc.timeToAnswer(g.id) ?? null : null,
+      ...(prTarget ? { pr_target: prTarget } : {}) };
   };
 
   return defineCli({
@@ -114,6 +117,7 @@ export function homeCli(p: HomeCliParts) {
           target_lookup: p.readTargetEvidence ? [1] : [],
           pick_action: [1],
           expected_outcome: expectedOutcomeReaderVersions,
+          pr_target: [1],
           live_delivery: false,
         }),
       }),

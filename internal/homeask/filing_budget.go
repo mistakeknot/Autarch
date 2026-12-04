@@ -339,21 +339,19 @@ func (f *CardFiler) submitOnce(ctx context.Context, r CardRequest, supersedes st
 	if err != nil {
 		return CardResult{}, err
 	}
-	outcomeUpdate := authorsOutcome && updateLane
+	metadataUpdate := (authorsOutcome || hasPRTarget(r)) && updateLane
 	// One probe per admission attempt. A redirect or a concurrent queue
 	// change starts a new attempt so it cannot reuse capability evidence.
 	authorize := sync.OnceValue(func() error {
-		if authorsOutcome {
-			if err := f.checkExpectedOutcomeReader(ctx, r.Thread); err != nil {
-				return err
-			}
+		if err := f.checkCardMetadataReader(ctx, r, authorsOutcome); err != nil {
+			return err
 		}
 		if r.SaveEvidence != nil {
 			return r.SaveEvidence()
 		}
 		return nil
 	})
-	if !outcomeUpdate || r.NonBlocking || windowHeld || queueChecks {
+	if !metadataUpdate || r.NonBlocking || windowHeld || queueChecks {
 		if err := authorize(); err != nil {
 			return CardResult{}, err
 		}
@@ -500,7 +498,7 @@ func (f *CardFiler) submitOnce(ctx context.Context, r CardRequest, supersedes st
 			v.FiledAt = f.clock().Format(time.RFC3339Nano)
 			state[r.Key] = v
 		}
-		if outcomeUpdate && !held {
+		if metadataUpdate && !held {
 			// Only the edit path knows whether a body will be written. Keep the
 			// delivery locks and merge our entries into fresh state at that point.
 			admitUpdate = func() error {
@@ -538,8 +536,8 @@ func (f *CardFiler) submitOnce(ctx context.Context, r CardRequest, supersedes st
 	var result CardResult
 	r.beforeCreate = func(key string) error { return f.chargeCreation(r, key) }
 	r.afterUpdate = func(result CardResult) error { return f.recordWrittenEdit(r.Key, result) }
-	writingBody := !outcomeUpdate
-	if outcomeUpdate {
+	writingBody := !metadataUpdate
+	if metadataUpdate {
 		r.beforeBodyWrite = func() error {
 			if err := authorize(); err != nil {
 				return err
@@ -563,7 +561,7 @@ func (f *CardFiler) submitOnce(ctx context.Context, r CardRequest, supersedes st
 	// Even an unchanged existing card answers the retired request. Keep its
 	// immutable registry key so retries follow that card rather than create one.
 	hasPredecessor := len(retiredHeld) > 0 || r.replacesHeld != ""
-	if outcomeUpdate && !admitted && hasPredecessor && result.ID != "" && err == nil {
+	if metadataUpdate && !admitted && hasPredecessor && result.ID != "" && err == nil {
 		err = admitUpdate()
 	}
 	unchangedUpdate := update && result.Replay && !result.Updated
@@ -759,7 +757,7 @@ func (f *CardFiler) releaseOne(ctx context.Context, key string) (CardResult, str
 	if err != nil {
 		return CardResult{}, r.Type, err
 	}
-	if authorsOutcome {
+	if authorsOutcome || hasPRTarget(r) {
 		if e.Attempted {
 			// Resume delivery of an existing body before checking support for a new one.
 			delivered, err := f.resolveTerminal(ctx, key, nil)
@@ -767,7 +765,7 @@ func (f *CardFiler) releaseOne(ctx context.Context, key string) (CardResult, str
 				return delivered, r.Type, err
 			}
 		}
-		if err := f.checkExpectedOutcomeReader(ctx, r.Thread); err != nil {
+		if err := f.checkCardMetadataReader(ctx, r, authorsOutcome); err != nil {
 			return CardResult{}, r.Type, err
 		}
 	}

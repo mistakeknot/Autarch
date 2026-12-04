@@ -277,6 +277,8 @@ with exactly one of at (an RFC 3339 instant) or after_seconds (positive elapsed 
 Omitting by_when uses 24 hours for merge and close, 72 for bead-closed,
 48 for home-report-ok and file-exists, and 7 days for re-ask-by-date.
 Filing either field requires Home to advertise expected_outcome reader version 1.
+--pr saves the verified repository, PR number and full head as pr_target.
+It requires Home to advertise pr_target reader version 1.
 Optional evidence: at most 6 items, each with caption (1-200 characters) and one HTTPS url,
 image reference {sha256,mime}, or before/after pair of those sources. URLs are at most 2048
 characters, without credentials or controls.
@@ -417,6 +419,9 @@ Any other urgency is refused. It works on every kind of card; a machine blocker 
 				if ask == nil {
 					return &usageError{"--ask-file is not a JSON object: got null"}
 				}
+				if _, ok := ask["pr_target"]; ok {
+					return &usageError{"pr_target is recorded from --pr; omit it from --ask-file"}
+				}
 				authorsOutcome, err = homeask.PrepareExpectedOutcomeAuthoring(raw, ask)
 				if err != nil {
 					return err
@@ -438,7 +443,7 @@ Any other urgency is refused. It works on every kind of card; a machine blocker 
 			}
 			var saveEvidence func() error
 			var err error
-			if authorsOutcome {
+			if authorsOutcome || cmd.Flags().Changed("pr") {
 				saveEvidence, err = homeask.StageEvidence(ask)
 			} else {
 				err = homeask.PrepareEvidence(ask)

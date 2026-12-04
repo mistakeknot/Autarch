@@ -25,6 +25,7 @@ export interface Approval {
 
 type OutcomeDeadline = { at: string } | { after_seconds: number };
 type OutcomePR = { repo: string; number: number };
+type PRTarget = OutcomePR & { head: string };
 type VersionedOutcome = { schema: 1; by_when: OutcomeDeadline } & (
   | { kind: "merge"; target: { prs: (OutcomePR & { head: string })[] } }
   | { kind: "close"; target: { prs: OutcomePR[] } }
@@ -94,6 +95,7 @@ export interface Ask {
   evidence?: Evidence[];
   group?: MergeGroup;
   review_by?: string;
+  pr_target?: PRTarget;
 }
 
 const MAX_INSTRUCTION = 8000;
@@ -212,6 +214,16 @@ function outcomePRList(input: unknown): unknown[] {
   return input;
 }
 
+function parsePRTarget(input: unknown): PRTarget {
+  const pr = obj(input, "pr_target");
+  known(pr, ["repo", "number", "head"], "pr_target");
+  if (!outcomeRepo(pr.repo) || !positiveOutcomeInt(pr.number, 999999999) ||
+      typeof pr.head !== "string" || !OUTCOME_HEAD.test(pr.head)) {
+    return fail("pr_target requires a repository, positive PR number and full lowercase head");
+  }
+  return { repo: pr.repo, number: pr.number, head: pr.head };
+}
+
 function parseExpectedOutcome(input: unknown): ExpectedOutcome {
   const spec = obj(input, "expected_outcome");
   const kind = spec.kind;
@@ -292,11 +304,12 @@ export function parseStoredCardAsk(input: unknown): Ask { return parseAskValue(i
 
 function parseAskValue(input: unknown, requireStopped: boolean, cardSource = false): Ask {
   const o = obj(input, "ask");
-  known(o, cardSource ? [...TOP_FIELDS, "review_by"] : TOP_FIELDS, "ask");
+  known(o, cardSource ? [...TOP_FIELDS, "review_by", "pr_target"] : TOP_FIELDS, "ask");
   const a: Record<string, unknown> = {};
   if (o.evidence !== undefined) a.evidence = validateEvidence(o.evidence);
   if (o.group !== undefined) a.group = validateGroup(o.group);
   if (Object.hasOwn(o, "review_by")) a.review_by = canonicalCardInstant(o.review_by);
+  if (Object.hasOwn(o, "pr_target")) a.pr_target = parsePRTarget(o.pr_target);
   if (o.v !== undefined && o.v !== null) {
     if (typeof o.v !== "number") fail("invalid ask: v must be a number");
     a.v = o.v;
@@ -560,6 +573,7 @@ function normalize(input: Ask): { ask?: Ask; problems: Problem[] } {
   if (input.evidence !== undefined) out.evidence = validateEvidence(input.evidence);
   if (input.group !== undefined) out.group = validateGroup(input.group);
   if (input.review_by !== undefined) out.review_by = canonicalCardInstant(input.review_by);
+  if (input.pr_target !== undefined) out.pr_target = parsePRTarget(input.pr_target);
   if (out.request_id === "") out.request_id = identityOf(out);
   return { ask: out, problems: ps };
 }
@@ -719,6 +733,7 @@ function bodyNode(a: Ask): { [k: string]: Node } {
     v: a.v,
     kind: a.kind,
     ...(a.review_by === undefined ? {} : { review_by: a.review_by }),
+    ...(a.pr_target === undefined ? {} : { pr_target: a.pr_target }),
     ask_key: a.ask_key,
     subject: a.subject,
     question: a.question,
@@ -763,6 +778,7 @@ export function revision(a: Ask): string {
     scope: scopeNode(n),
     kind: n.kind,
     ...(n.review_by === undefined ? {} : { review_by: n.review_by }),
+    ...(n.pr_target === undefined ? {} : { pr_target: n.pr_target }),
     question: n.question,
     options: optionsNode(n.options),
     questions: questionsNode(n.questions),

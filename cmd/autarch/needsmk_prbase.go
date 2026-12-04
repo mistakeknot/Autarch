@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,6 +45,8 @@ var (
 	// three or more quote characters, a backslash before a letter or digit, or an expansion opener.
 	shellishWordRe = regexp.MustCompile(`\S*(?:['"][^'"\s]*['"][^'"\s]*['"]|['"]{2}|[A-Za-z0-9]['"][^'"\s]+['"]|\\[A-Za-z0-9]|\$['"{(])\S*`)
 	shortRefRe     = regexp.MustCompile(`(?i)(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)|#([0-9]+)|\b(?:prs?|pull(?: request)?s?)\s+([0-9]+))`)
+	mergeHeadRe    = regexp.MustCompile(`(?i)^[0-9a-f]{7,40}$`)
+	fullPRHeadRe   = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
 // mdEscapeRe is a Markdown backslash escape of an ASCII punctuation character.
@@ -260,7 +263,7 @@ func guardMergeBase(cmd *cobra.Command, ask, move map[string]any, extra []string
 	sort.Strings(urls)
 	var m []string
 	if prSet {
-		if m = prURLExactRe.FindStringSubmatch(prFlag); m == nil {
+		if m = prURLExactRe.FindStringSubmatch(prFlag); m == nil || m[1] == "." || m[1] == ".." || m[2] == "." || m[2] == ".." {
 			return &usageError{"--pr must be https://github.com/<owner>/<repo>/pull/<n>"}
 		}
 		for _, u := range urls {
@@ -291,8 +294,13 @@ func guardMergeBase(cmd *cobra.Command, ask, move map[string]any, extra []string
 	pr := repo + "#" + num
 	var base struct {
 		BaseRefName string `json:"baseRefName"`
+		HeadRefOID  string `json:"headRefOid"`
 	}
-	if err := ghJSON(ctx, &base, "pr", "view", num, "--repo", "github.com/"+repo, "--json", "baseRefName"); err != nil {
+	fields := "baseRefName"
+	if prSet {
+		fields += ",headRefOid"
+	}
+	if err := ghJSON(ctx, &base, "pr", "view", num, "--repo", "github.com/"+repo, "--json", fields); err != nil {
 		return &usageError{"cannot check the base of PR " + pr + ": " + err.Error() + "; nothing was filed"}
 	}
 	var def struct {
@@ -314,6 +322,23 @@ func guardMergeBase(cmd *cobra.Command, ask, move map[string]any, extra []string
 		return &usageError{fmt.Sprintf("PR %s is based on %q, not the default branch %q: merging it from a card would land it on %s, not %s. Retarget the PR to %s (or merge its parent first) and file again, or explicitly accept this base with --into %q; nothing was filed",
 			pr, base.BaseRefName, def.DefaultBranchRef.Name, base.BaseRefName, def.DefaultBranchRef.Name, def.DefaultBranchRef.Name, base.BaseRefName)}
 	}
+	if prSet {
+		if !fullPRHeadRe.MatchString(base.HeadRefOID) {
+			return &usageError{"gh returned no full head for PR " + pr + "; nothing was filed"}
+		}
+		number, _ := strconv.Atoi(num) // the URL pattern bounds the decimal number
+		if err := checkExplicitPRTargets(ask, repo, number, base.HeadRefOID); err != nil {
+			return err
+		}
+		for _, o := range mergeOpts {
+			_, tail, _ := strings.Cut(o.m[o.key].(string), mergePhrase+" ")
+			if words := strings.Fields(tail); len(words) > 0 && mergeHeadRe.MatchString(words[0]) &&
+				!strings.HasPrefix(base.HeadRefOID, strings.ToLower(words[0])) {
+				return &usageError{"--pr head conflicts with the head in a merge option label; nothing was filed"}
+			}
+		}
+		ask["pr_target"] = map[string]any{"repo": repo, "number": float64(number), "head": base.HeadRefOID}
+	}
 	for _, o := range mergeOpts {
 		o.m[o.key] = withBranch(o.m[o.key].(string), base.BaseRefName)
 	}
@@ -322,6 +347,37 @@ func guardMergeBase(cmd *cobra.Command, ask, move map[string]any, extra []string
 		ask["question"] = strings.TrimRight(q, "\n") + "\n\nMerging PR " + pr + " goes into " + base.BaseRefName + "."
 		if nonDefault {
 			ask["question"] = ask["question"].(string) + " This base is not the default branch " + def.DefaultBranchRef.Name + "."
+		}
+	}
+	return nil
+}
+
+// Compare structured declarations. The card parser separately validates option shapes.
+func checkExplicitPRTargets(ask map[string]any, repo string, number int, head string) error {
+	matches := func(pr map[string]any) bool {
+		name, _ := pr["repo"].(string)
+		oid, pinned := pr["head"]
+		return strings.EqualFold(repo, name) && pr["number"] == float64(number) && (!pinned || oid == head)
+	}
+	options, _ := ask["options"].([]any)
+	for _, raw := range options {
+		option, _ := raw.(map[string]any)
+		outcome, _ := option["expected_outcome"].(map[string]any)
+		if kind := outcome["kind"]; kind == "merge" || kind == "close" {
+			target, _ := outcome["target"].(map[string]any)
+			prs, _ := target["prs"].([]any)
+			pr := map[string]any(nil)
+			if len(prs) == 1 {
+				pr, _ = prs[0].(map[string]any)
+			}
+			if !matches(pr) {
+				return &usageError{"--pr conflicts with expected_outcome; use one verified PR target"}
+			}
+		}
+		onPick, _ := option["on_pick"].(map[string]any)
+		subject, _ := onPick["subject"].(map[string]any)
+		if subject["kind"] == "github-pr" && !matches(subject) {
+			return &usageError{"--pr conflicts with on_pick; use one verified PR target"}
 		}
 	}
 	return nil

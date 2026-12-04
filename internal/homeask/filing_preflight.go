@@ -39,7 +39,7 @@ func (f *CardFiler) preflight(ctx context.Context, r CardRequest, checkReader bo
 	if !existing {
 		add(f.CheckUI(r))
 		if checkReader {
-			add(f.PreflightExpectedOutcome(ctx, r))
+			add(f.preflightCardMetadata(ctx, r))
 		}
 	}
 	if _, _, err := r.Description(); err != nil {
