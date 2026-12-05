@@ -24,6 +24,8 @@ PATH=/usr/bin:/bin sqlite3 -json :memory: 'select 1 as ready;' >/dev/null ||
   missing "guest image owner must provide sqlite3 with -json on /usr/bin:/bin for the legacy install and restore fixtures"
 PATH=/usr/bin:/bin jq --version ||
   missing "guest image owner must provide jq on /usr/bin:/bin for the legacy install and restore fixtures"
+PATH=/usr/bin:/bin command -v fuser >/dev/null ||
+  missing "guest image owner must provide fuser (psmisc) on /usr/bin:/bin for the database-holder fixtures"
 
 visit_tools=$(mktemp -d)
 trap 'rm -rf "$visit_tools" "${visit_home:-}"' EXIT
@@ -65,9 +67,15 @@ export PATH="$visit_tools/node-v22.22.2-linux-x64/bin:$visit_tools/go/bin:$visit
 export LD_LIBRARY_PATH="$visit_tools/root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export GOWORK=off GOTOOLCHAIN=local GOENV=off GOFLAGS=-modcacherw CGO_ENABLED=1 GOMAXPROCS=4
 export GOCACHE="$visit_tools/go-cache" GOPATH="$visit_tools/gopath" TMUX_TMPDIR="$visit_tools"
-export MAKEFLAGS=-j4 npm_config_jobs=4
+export MAKEFLAGS=-j4 npm_config_jobs=4 OXLINT_THREADS=4
 unset TMUX TMUX_PANE
-[[ $(fakeroot id -u) == 0 ]] || missing "pinned fakeroot must report UID 0 inside its fixture"
+fakeroot_probe=$(mktemp "$visit_home/fakeroot.XXXXXX")
+fakeroot sh -es -- "$fakeroot_probe" <<'EOF' ||
+  missing "pinned fakeroot must simulate UID 0 and chown under the unprivileged runner for the root-launcher fixtures"
+test "$(id -u)" = 0
+chown 0:0 "$1"
+test "$(stat -c %u:%g "$1")" = 0:0
+EOF
 shellcheck --version || missing "pinned ShellCheck must start"
 "$AUTARCH_REAL_BB" plugin list --help >/dev/null || missing "pinned bb CLI must support offline --help"
 for command in gcc make python3; do

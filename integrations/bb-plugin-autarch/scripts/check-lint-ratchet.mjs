@@ -88,11 +88,13 @@ export function normalize(counts) {
   return out;
 }
 
-function oxlintWarnings(root) {
+function oxlintWarnings(root, threads) {
   const bin = join(root, "node_modules", ".bin", "oxlint");
+  const args = ["-c", ".oxlintrc.json", "-f", "json"];
+  if (threads) args.push(`--threads=${threads}`);
   let raw;
   try {
-    raw = execFileSync(bin, ["-c", ".oxlintrc.json", "--threads=4", "-f", "json", "."], { cwd: root, encoding: "utf8", maxBuffer: 64 << 20 });
+    raw = execFileSync(bin, [...args, "."], { cwd: root, encoding: "utf8", maxBuffer: 64 << 20 });
   } catch (e) {
     if (e.stdout) raw = e.stdout;
     else throw e;
@@ -113,7 +115,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   // the check on their own, after the counts have been compared and reported.
   let errorCount = 0;
   if (!noOxlint) {
-    const { per, errors } = oxlintWarnings(root);
+    const { per, errors } = oxlintWarnings(root, env.OXLINT_THREADS);
     errorCount = errors.length;
     live = mergeWarnings(live, per);
   }

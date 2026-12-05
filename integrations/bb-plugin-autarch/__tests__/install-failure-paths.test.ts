@@ -158,7 +158,7 @@ esac
 
 const changedAnything = (calls: string[]) => calls.some((c) => /^plugin (disable|install|enable)\b/.test(c));
 
-describe("mk-hd2ks: --rollback and --go when the plugin is not running", () => {
+describe.skipIf(process.platform !== "linux")("mk-hd2ks: --rollback and --go when the plugin is not running", () => {
   it("--rollback with the plugin disabled reads the moves from data.db (read only) and then restores the previous build", { timeout: 90_000 }, () => {
     const r = rig({ plugin: "disabled" });
     const o = r.inst(["--rollback", "--previous-plugin", r.prev]);
@@ -275,7 +275,7 @@ exec ${real} "$@"
   });
 });
 
-describe("mk-fg2io: a client-side bb plugin install error after the server did the work", () => {
+describe.skipIf(process.platform !== "linux")("mk-fg2io: a client-side bb plugin install error after the server did the work", () => {
   it("install exits nonzero after the server rebuilt dist and enabled the plugin: success with a warning, no failure, no rollback hint", { timeout: 90_000 }, () => {
     const r = rig({ install: "reset-after-enable" });
     const o = r.inst(["--go", "--commit", r.head]);
@@ -388,7 +388,7 @@ describe("mk-fg2io: a client-side bb plugin install error after the server did t
   });
 });
 
-describe("mk-ed4z9: an install that leaves the plugin running is not enabled a second time", () => {
+describe.skipIf(process.platform !== "linux")("mk-ed4z9: an install that leaves the plugin running is not enabled a second time", () => {
   it("the redundant enable is what degrades the plugin: with a service that misses the stop window, --go must still finish and not call enable", { timeout: 120_000 }, () => {
     const r = rig({ install: "ok", runsOnInstall: true, reloadHangs: true });
     const o = r.inst(["--go", "--commit", r.head]);

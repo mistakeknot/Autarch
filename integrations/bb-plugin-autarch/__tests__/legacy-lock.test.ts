@@ -530,7 +530,7 @@ describe("install-home-your-move.sh: lock", () => {
     expect(under.stderr).not.toContain("waiting for the destination lock");
   });
 
-  describe("past the lock (with a fixture service account)", () => {
+  describe.skipIf(process.platform !== "linux")("past the lock (with a fixture service account)", () => {
     const rollback = (r: Rig) => ["--rollback", "--previous-plugin", r.prev];
 
     it("--rollback with no lock held behaves as before", { timeout: 60_000 }, () => {

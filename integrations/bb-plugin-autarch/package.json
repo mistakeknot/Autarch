@@ -54,7 +54,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "lint": "oxlint -c .oxlintrc.json --threads=4 .; oxlint_status=$?; node scripts/check-lint-ratchet.mjs; ratchet_status=$?; [ \"$oxlint_status\" -eq 0 ] && [ \"$ratchet_status\" -eq 0 ]",
+    "lint": "oxlint -c .oxlintrc.json ${OXLINT_THREADS:+--threads=\"$OXLINT_THREADS\"} .; oxlint_status=$?; node scripts/check-lint-ratchet.mjs; ratchet_status=$?; [ \"$oxlint_status\" -eq 0 ] && [ \"$ratchet_status\" -eq 0 ]",
     "test": "vitest run --passWithNoTests",
     "e2e": "tsx e2e/harness.ts"
   }
