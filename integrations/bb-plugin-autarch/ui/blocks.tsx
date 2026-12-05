@@ -268,10 +268,25 @@ export function LegacyGroup({ legacy, onPick, onOpen }: { legacy: LegacyView; on
   );
 }
 
+// The reported pre-Home cards were created through September 30 Pacific time.
+const PRE_HOME_END = Date.parse("2026-10-01T00:00:00-07:00");
+
+function isLegacyParseFailure(row: QueueRowView): boolean {
+  // A card Home previously opened retains its verified root if it later loses its Request.
+  return row.display_only && row.decision_id === null && !row.held && row.root.state === null
+    && (row.display_reason === "missing Request line" || row.display_reason === "Request line missing: re-file the ask or restore the Request line")
+    && Date.parse(row.created_at) < PRE_HOME_END;
+}
+
 export function BlocksPanel({ data, nowMs, thread, onPick, onOpen, rootRun, onBind, onNote }: { data: QueueView; nowMs: number; thread?: string; onPick: Pick; onOpen: (thread: string) => void; rootRun?: RootRunHooks; onBind?: OnBind; onNote?: OnNote }) {
-  const held = data.rows.filter((r) => r.held);
-  const unbound = data.rows.filter((r) => !r.held && isUnbound(r));
-  const { pinned, rest } = groupRows(data.rows.filter((r) => !r.held && !isUnbound(r)));
+  const legacyParseFailures: QueueRowView[] = [];
+  const ordinaryRows: QueueRowView[] = [];
+  for (const row of data.rows) {
+    (isLegacyParseFailure(row) ? legacyParseFailures : ordinaryRows).push(row);
+  }
+  const held = ordinaryRows.filter((r) => r.held);
+  const unbound = ordinaryRows.filter((r) => !r.held && isUnbound(r));
+  const { pinned, rest } = groupRows(ordinaryRows.filter((r) => !r.held && !isUnbound(r)));
   const row = (r: QueueRowView) => <BlocksRow key={r.id} row={r} nowMs={nowMs} onPick={onPick} onOpen={onOpen} {...(rootRun ? { rootRun } : {})} {...(onBind ? { onBind } : {})} {...(onNote ? { onNote } : {})} />;
   if (data.rows.length === 0 && data.legacy.count === 0) return <p className="p-4 text-sm text-muted-foreground">Nothing is blocking.</p>;
   return (
@@ -300,6 +315,21 @@ export function BlocksPanel({ data, nowMs, thread, onPick, onOpen, rootRun, onBi
           <h2 className="mb-2 text-xs font-semibold uppercase text-muted-foreground">{`On hold (${held.length})`}</h2>
           <div className="space-y-3">{held.map(row)}</div>
         </section>
+      ) : null}
+      {legacyParseFailures.length > 0 ? (
+        <details data-section="legacy-parse-failures">
+          <summary className="cursor-pointer text-xs font-semibold text-muted-foreground">
+            {`Legacy, not a Home ask (${legacyParseFailures.length})`}
+          </summary>
+          <ul className="mt-2 space-y-1 text-sm">
+            {legacyParseFailures.map((r) => (
+              <li key={r.id} data-row={r.id}>
+                {r.card_key ? <span className="mr-2 select-all font-mono text-xs text-muted-foreground">{r.card_key}</span> : null}
+                {r.title}
+              </li>
+            ))}
+          </ul>
+        </details>
       ) : null}
       <LegacyGroup legacy={data.legacy} onPick={onPick} onOpen={onOpen} />
     </div>
