@@ -246,6 +246,10 @@ func readNumberSpellingsFixture(raw []byte) (numberSpellingsFixture, error) {
 	const fixture = "number-spellings.json"
 	var spellings numberSpellingsFixture
 	if err := json.Unmarshal(raw, &spellings); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) && typeErr.Field == "Valid" && typeErr.Type == reflect.TypeOf(spellings.Valid) {
+			return numberSpellingsFixture{}, fmt.Errorf("%s: valid must be a nonempty array", fixture)
+		}
 		return numberSpellingsFixture{}, fmt.Errorf("%s: %w", fixture, err)
 	}
 	if len(spellings.Valid) == 0 {
@@ -266,7 +270,7 @@ func TestPRTargetNumberSpellingsFixture(t *testing.T) {
 	for _, tc := range []struct{ name, fixture, diagnostic string }{
 		{"missing valid", `{"invalid":[]}`, "valid must be a nonempty array"},
 		{"empty valid", `{"valid":[],"invalid":[]}`, "valid must be a nonempty array"},
-		{"non-array valid", `{"valid":{},"invalid":[]}`, "json: cannot unmarshal object"},
+		{"non-array valid", `{"valid":{},"invalid":[]}`, "valid must be a nonempty array"},
 		{"missing equivalent", `{"valid":[{}],"invalid":[]}`, "valid[0].equivalent has no first spelling"},
 		{"empty equivalent", `{"valid":[{"equivalent":[]}],"invalid":[]}`, "valid[0].equivalent has no first spelling"},
 		{"decimal first", `{"valid":[{"equivalent":["211.0","211"]}],"invalid":[]}`, "valid[0].equivalent[0] must be a canonical decimal integer"},
