@@ -30,7 +30,7 @@ export function moreWaiting(d: AsksData): { total: number; groups: MoreGroup[] }
 }
 
 /** The row: closed by default with the total; opened, each non-empty group with its count and items. Read-only. */
-export function MoreWaitingRow({ groups, total, open, onToggle }: { groups: MoreGroup[]; total: number; open: boolean; onToggle: () => void }) {
+export function MoreWaitingRow({ groups, total, nowMs, open, onToggle }: { groups: MoreGroup[]; total: number; nowMs: number; open: boolean; onToggle: () => void }) {
   return (
     <section className="border-b border-border" data-inbox-more>
       <button type="button" className="flex min-h-11 w-full items-center justify-between gap-2 px-4 py-2 text-left text-sm text-muted-foreground" aria-expanded={open} aria-controls="inbox-more-list" onClick={onToggle} data-inbox-more-toggle>
@@ -43,7 +43,7 @@ export function MoreWaitingRow({ groups, total, open, onToggle }: { groups: More
             <section key={g.key} data-more-group={g.key}>
               <h2 className="mb-2 text-xs font-semibold uppercase text-muted-foreground">{`${g.title} · ${g.count}`}</h2>
               {g.approvals ? (
-                <ApprovalsList approvals={g.approvals} bare />
+                <ApprovalsList approvals={g.approvals} nowMs={nowMs} bare />
               ) : (
                 <ul className="m-0 list-none space-y-2 p-0">
                   {g.items.map((i) => (

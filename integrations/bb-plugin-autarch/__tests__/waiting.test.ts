@@ -82,7 +82,7 @@ describe("decisionCount excludes what is not waiting", () => {
     const cards = Array.from({ length: 6 }, () => card(r));
     await r.poll();
     expect(r.svc.decisionCount()).toBe(6);
-    const db = (r.svc as unknown as { db: { prepare(q: string): { run(...a: unknown[]): unknown } } }).db;
+    const db = r.svc.store.db;
     const set = (i: number, sql: string) => db.prepare(`UPDATE cards SET ${sql} WHERE task_id = ?`).run(cards[i]!.id);
     set(0, "state = 'display'");
     set(1, "deleted_at = '2026-10-23T00:00:00Z'");

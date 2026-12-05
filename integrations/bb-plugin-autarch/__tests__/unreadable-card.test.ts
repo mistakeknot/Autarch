@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Asks } from "../asks.js";
 import { buildQueue } from "../queueview.js";
 import { wireHome, type HomeConfig } from "../server.js";
-import type { ServeClient } from "../serve.js";
 import { createStoreHandle } from "../store.js";
 import { cleanupEnvs, opened, rig, type Rig } from "./card-rig.js";
 import { ask } from "./service-helpers.js";
@@ -14,7 +13,7 @@ afterEach(cleanupEnvs);
 
 const BAD = "{not json";
 const cfg: HomeConfig = { serveAddr: "127.0.0.1:8110", serveTokenFile: "/nope", serveProjectDirs: [], autarchBin: "autarch" };
-const serve = { projects: async () => [], health: async () => ({ build: { commit: "abc" } }), healthy: async () => true } as unknown as ServeClient;
+const serve = { projects: async () => [], health: async () => ({ build: { commit: "abc" } }), healthy: async () => true };
 
 function fakeBb() {
   const disposers: (() => void)[] = [];

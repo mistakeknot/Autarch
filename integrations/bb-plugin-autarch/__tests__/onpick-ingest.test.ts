@@ -8,7 +8,6 @@ import { TargetEvidenceError } from "../picktarget";
 import Database from "better-sqlite3";
 import { wireHome } from "../server";
 import { createStoreHandle } from "../store";
-import type { ServeClient } from "../serve";
 afterEach(cleanupEnvs);
 const declaration = { schema: 1, target_thread: "thr_target", reversible: true, subject: { kind: "none" }, ruling: { bead: null, under: [] } };
 const ask = { options: [{ id: "a", label: "Blue", kind: "instruction", instruction: "  Use blue.\nExactly.  ", on_pick: declaration }, { id: "b", label: "Wait", kind: "ruling-only" }] };
@@ -36,7 +35,7 @@ it.each(["original", "bringback", "override"].flatMap(mode => ["title", "project
   } };
   const handle = createStoreHandle(() => new Database(r.env.file), {});
   try {
-    const home = wireHome(bb as never, handle, { serveAddr: "127.0.0.1:1", serveTokenFile: "/nope", serveProjectDirs: [], autarchBin: "autarch" }, { serve: { projects: async () => [], healthy: async () => true } as unknown as ServeClient });
+    const home = wireHome(bb as never, handle, { serveAddr: "127.0.0.1:1", serveTokenFile: "/nope", serveProjectDirs: [], autarchBin: "autarch" }, { serve: { projects: async () => [], health: async () => ({}), healthy: async () => true } });
     changed = true;
     const result = await home.handlers.pick({ decision_id: g.id, option_id: "a", revision: g.revision, pick_id: "owner-fresh" });
     expect(result.ok).toBe(field === "unchanged");
@@ -57,14 +56,14 @@ it.each(["bringback", "override"])("participating %s preserves snapshots through
   expect(replacement.ok).toBe(true); if (!replacement.ok) return;
   expect(r.svc.pickTargetPresentation(replacement.decision_id)).toEqual(r.svc.pickTargetPresentation(g.id));
   expect(r.db.prepare("SELECT ref FROM decision_blocks WHERE decision_id = ?").all(replacement.decision_id)).toEqual([{ ref: "thread:thr_target" }]);
-  expect(JSON.parse((r.svc.store.decision(replacement.decision_id) as any).body_json).options[0]).toMatchObject(a.options[0]!);
+  expect(JSON.parse(r.svc.store.decision(replacement.decision_id)!.body_json as string).options[0]).toMatchObject(a.options[0]!);
   expect((await r.validatedMkPick(replacement.decision_id, "second-pick")).ok).toBe(true);
   const third = r.dele.bringBack(t.id, replacement.decision_id, null, {}, undefined, "unknown");
   expect(third.ok).toBe(true); if (!third.ok) return;
   r.restart();
   expect(r.svc.pickTargetPresentation(third.decision_id)).toEqual(r.svc.pickTargetPresentation(g.id));
   expect(r.db.prepare("SELECT ref FROM decision_blocks WHERE decision_id = ?").all(third.decision_id)).toEqual([{ ref: "thread:thr_target" }]);
-  expect(JSON.parse((r.svc.store.decision(third.decision_id) as any).body_json).options[0]).toMatchObject(a.options[0]!);
+  expect(JSON.parse(r.svc.store.decision(third.decision_id)!.body_json as string).options[0]).toMatchObject(a.options[0]!);
 });
 it("retries unavailable host evidence without a Tasks edit", async () => {
   let offline = true;

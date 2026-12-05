@@ -14,7 +14,7 @@ const stuck = async (r: Rig, over: Parameters<Rig["card"]>[0] = {}) => {
   await r.poll();
   return t;
 };
-const notices = (r: Rig) => r.db.prepare("SELECT * FROM obligations WHERE kind = 'notice' AND payload LIKE '%not delivered%'").all() as any[];
+const notices = (r: Rig) => r.db.prepare("SELECT * FROM obligations WHERE kind = 'notice' AND payload LIKE '%not delivered%'").all() as { recipient: string; payload: string; state: string; op: string; voided_at: string | null }[];
 
 describe("listing", () => {
   it("lists a stuck card with its subject and reason, outside the queue and outside Waiting on you", () => {

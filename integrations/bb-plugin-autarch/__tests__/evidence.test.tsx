@@ -77,8 +77,8 @@ it("reads only valid, bounded hash-addressed images and hides missing paths", ()
  } finally { rmSync(root,{recursive:true,force:true}); }
 });
 it("renders evidence on the decision card", () => {
- const ask = { id:"d", project:"Example",thread:"thr_test",subject:"Choice",asker:"thread",filed_at:"2026-01-01",revision:"r",ask:{...input,evidence} };
- const html = renderToStaticMarkup(<AskCard ask={ask as any} onPick={() => {}} onOpen={() => {}} />);
+ const ask = { id:"d", key:null, project:"Example",thread:"thr_test",subject:"Choice",asker:"thread",filed_at:"2026-01-01",revision:"r",ask:{question:input.question,options:input.options.map(o=>({...o,kind:"ruling-only" as const})),evidence} };
+ const html = renderToStaticMarkup(<AskCard ask={ask} onPick={() => {}} onOpen={() => {}} />);
  expect(html).toContain("Evidence");
  expect(html).toContain('rel="noopener noreferrer"');
 });

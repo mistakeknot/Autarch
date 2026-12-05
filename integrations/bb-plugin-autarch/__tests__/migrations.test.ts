@@ -791,7 +791,8 @@ describe("v7 pick handler persistence", () => {
     const s = new v6.Store(new Database(file), {now:()=>now});
     const sdk = new FakeSdk();
     let routes = 0;
-    const loop = new v6.WakeLoop({store:s,time:()=>now,imagesFor:()=>({state:"none"})} as unknown as ConstructorParameters<typeof v6.WakeLoop>[0], sdk, async()=>{routes++;return "successor";});
+    const service = new v6.Service({ store: s, now: () => now, projects: async () => [] });
+    const loop = new v6.WakeLoop(service, sdk, async()=>{routes++;return "successor";});
     const cardWrites = s.db.prepare("SELECT * FROM card_writes").all();
     action(s.db);
     s.db.exec("INSERT INTO pick_note_fences(decision_id,task_id,generation,note_id,created_at) VALUES ('d','task',1,'n','time')");
@@ -842,8 +843,8 @@ describe("v7 pick handler persistence", () => {
     const v6 = await loadV6();
     const body = {v:1,kind:"decide",subject:"synthetic",project:"example",project_root:"/synthetic",asker:"thread",thread:"thread-a",question:"Which?",recommendation:"a",options:[{id:"a",label:"Continue",kind:"instruction",instruction:"Continue inspection."},{id:"b",label:"Wait",kind:"needs-context"}]};
     expect(()=>v6.parseExistingAsk(body)).not.toThrow();
-    const extended = structuredClone(body) as any;
-    extended.options[0].on_pick = {schema:1,target_thread:"thread-a",reversible:true,subject:{kind:"none"},ruling:{bead:null,under:[]}};
+    const on_pick = {schema:1,target_thread:"thread-a",reversible:true,subject:{kind:"none"},ruling:{bead:null,under:[]}};
+    const extended = { ...body, options: [{ ...body.options[0], on_pick }, ...body.options.slice(1)] };
     expect(()=>v6.parseExistingAsk(extended)).toThrow(/on_pick|unknown/i);
   });
 

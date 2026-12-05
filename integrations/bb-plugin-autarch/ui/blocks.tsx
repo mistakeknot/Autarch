@@ -181,7 +181,7 @@ export function BlocksRow({ row, nowMs, onPick, onOpen, rootRun, onBind, onNote 
       <div className={`${className} space-y-1 [&>[data-unreadable]]:p-0`} data-row={row.id}>
         <UnreadableCard id={row.decision_id} cardKey={row.card_key} />
         {row.held ? <p className="text-xs [overflow-wrap:anywhere]" data-hold-reason>{`On hold: ${row.held.reason}`}</p> : null}
-        {row.held ? <HoldEndLine held={row.held} as="p" className="text-xs [overflow-wrap:anywhere]" /> : null}
+        {row.held ? <HoldEndLine held={row.held} nowMs={nowMs} as="p" className="text-xs [overflow-wrap:anywhere]" /> : null}
       </div>
     );
   }
@@ -225,13 +225,13 @@ export function BlocksRow({ row, nowMs, onPick, onOpen, rootRun, onBind, onNote 
             {row.thread ? <button type="button" className="underline" onClick={() => onOpen(row.thread!)}>{row.thread_title || row.thread}</button> : null}
           </p>
           {row.held ? <p className="text-xs" data-hold-reason>{`On hold: ${row.held.reason}`}</p> : null}
-          {row.held ? <HoldEndLine held={row.held} as="p" className="text-xs [overflow-wrap:anywhere]" /> : null}
+          {row.held ? <HoldEndLine held={row.held} nowMs={nowMs} as="p" className="text-xs [overflow-wrap:anywhere]" /> : null}
         </div>
       ) : row.held ? (
         <div data-held="true">
           <h3 className="text-sm font-medium">{row.title}</h3>
           <p className="text-xs" data-hold-reason>{`On hold: ${row.held.reason}`}</p>
-          <HoldEndLine held={row.held} as="p" className="text-xs [overflow-wrap:anywhere]" />
+          <HoldEndLine held={row.held} nowMs={nowMs} as="p" className="text-xs [overflow-wrap:anywhere]" />
         </div>
       ) : null}
       {root}

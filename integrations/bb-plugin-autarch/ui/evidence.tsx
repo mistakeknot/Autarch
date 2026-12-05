@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { EvidenceLightbox, type LightboxImage } from "./evidence-lightbox.js";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "../server.js";
@@ -27,8 +27,8 @@ function LocalImage({ image, caption, id, register, open }: { image: EvidenceIma
 }
 export function EvidenceBlock({ items }: { items?: Evidence[] }) {
  const [urls,setUrls]=useState<Record<string,string>>({}), [current,setCurrent]=useState<string | null>(null);
- const trigger=useRef<HTMLButtonElement | null>(null);
- const open=(id:string,button:HTMLButtonElement)=>{trigger.current=button;setCurrent(id);};
+ const [trigger,setTrigger]=useState<HTMLButtonElement | null>(null);
+ const open=(id:string,button:HTMLButtonElement)=>{setTrigger(button);setCurrent(id);};
  const register=useCallback((id:string,url:string|null)=>{
   if (!url) setCurrent(previous => previous === id ? null : previous);
   setUrls(prev=>{const next={...prev};if(url)next[id]=url;else delete next[id];return next;});
@@ -47,6 +47,6 @@ export function EvidenceBlock({ items }: { items?: Evidence[] }) {
  </figure>);
  return <section className="mt-3 space-y-2 text-sm" aria-label="Evidence" data-evidence>
   <h4 className="m-0 text-xs font-medium text-muted-foreground">Evidence</h4>{figures}
-  {current&&images.some(i=>i.id===current)?<EvidenceLightbox trigger={trigger.current} images={images} current={current} onChange={setCurrent} onClose={()=>setCurrent(null)}/>:null}
+  {current&&images.some(i=>i.id===current)?<EvidenceLightbox trigger={trigger} images={images} current={current} onChange={setCurrent} onClose={()=>setCurrent(null)}/>:null}
  </section>;
 }

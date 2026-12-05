@@ -31,8 +31,9 @@ it("refuses expired matching interactions", async () => {
  const i=interaction(); i.payload.data.expiresAtMs=Date.now()-1; mocks.list.mockResolvedValue([i]); await mount(); expect(host.textContent).toContain("re-request"); expect(host.querySelector("input")).toBeNull();
 });
 it("submits only to interactions.respond, clears inputs, and confirms without echo", async () => {
- const consoles = Object.getOwnPropertyNames(console).filter(k => typeof console[k as keyof Console] === "function") as (keyof Console)[];
- const spies = consoles.map(k => vi.spyOn(console as unknown as Record<string, (...args: unknown[]) => void>,k).mockImplementation(() => {}));
+ type ConsoleMethod = { [K in keyof Console]: Console[K] extends (...args: never[]) => unknown ? K : never }[keyof Console];
+ const consoles = Object.getOwnPropertyNames(console).filter((k): k is ConsoleMethod => typeof console[k as keyof Console] === "function");
+ const spies = consoles.map(k => vi.spyOn(console,k).mockImplementation(() => {}));
  const allRpcs = [...mocks.methods.values()];
  await mount(); const input=host.querySelector('input[name="FAKE_TEST_TOKEN"]'); expect(input).not.toBeNull();
  const value="fake-test-value-not-a-secret";

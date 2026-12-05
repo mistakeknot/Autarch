@@ -100,5 +100,5 @@ export function parseSignals(raw: unknown): Signals {
     }
     if (!Array.isArray(m.failed) || m.failed.length !== failed.length || m.failed.some((v, i) => v !== failed[i]))
         fail('signals failed must list exactly the non-pass conditions in order');
-    return m as unknown as Signals;
+    return raw as Signals;
 }

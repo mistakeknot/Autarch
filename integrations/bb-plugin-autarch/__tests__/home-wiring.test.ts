@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createStoreHandle } from "../store.js";
 import { wireHome, type HomeConfig } from "../server.js";
-import type { ServeClient } from "../serve.js";
 import { ask, makeEnv } from "./service-helpers.js";
 import { FakeSdk } from "./wakes-helpers.js";
 import { sourceSha256 } from "../scripts/source-hash.mjs";
@@ -27,10 +26,10 @@ function fakeBb(threads: object = {}) {
     sdk: { threads },
     realtime: { publish: vi.fn() },
   };
-  return { bb: bb as never, published: bb.realtime.publish, events, services, disposers, configure: () => configure, cli: () => cli };
+  return { bb: bb as never, log: bb.log, published: bb.realtime.publish, events, services, disposers, configure: () => configure, cli: () => cli };
 }
 
-const serve = { projects: async () => [], health: async () => ({ build: { commit: "abc" } }), healthy: async () => true } as unknown as ServeClient;
+const serve = { projects: async () => [], health: async () => ({ build: { commit: "abc" } }), healthy: async () => true };
 
 describe("wireHome", () => {
   it.each([false, true])("routes an unanswered card's bring-back notice with archived asker=%s", async archived => {
@@ -234,7 +233,7 @@ describe("wireHome", () => {
       const handle = createStoreHandle(() => new Database(env.file), {});
       const f = fakeBb();
       const sdk = new FakeSdk();
-      const own = { projects: async () => env.projects, health: async () => ({}), healthy: async () => true } as unknown as ServeClient;
+      const own = { projects: async () => env.projects, health: async () => ({}), healthy: async () => true };
       const home = wireHome(f.bb, handle, cfg, { serve: own, sdk });
       await new Promise((r) => setTimeout(r, 20));
       // `bb home ask` is retired, so a pre-card ask is filed straight into the store.
@@ -261,7 +260,7 @@ describe("wireHome", () => {
       const threads = { list: vi.fn(async () => (calls++ === 0 ? gate : [])), get: vi.fn(async () => null) };
       const handle = createStoreHandle(() => new Database(env.file), {});
       const f = fakeBb(threads);
-      const own = { projects: async () => env.projects, health: async () => ({}), healthy: async () => true } as unknown as ServeClient;
+      const own = { projects: async () => env.projects, health: async () => ({}), healthy: async () => true };
       const home = wireHome(f.bb, handle, cfg, { serve: own });
       await new Promise((r) => setTimeout(r, 20));
       const filed = await env.open().file(ask(env), { threadId: "thr-a" });
@@ -283,7 +282,7 @@ describe("wireHome", () => {
     try {
       const handle = createStoreHandle(() => new Database(env.file), {});
       const f = fakeBb();
-      const own = { projects: async () => env.projects, health: async () => ({}), healthy: async () => true } as unknown as ServeClient;
+      const own = { projects: async () => env.projects, health: async () => ({}), healthy: async () => true };
       const home = wireHome(f.bb, handle, cfg, { serve: own, sdk: new FakeSdk() });
       await new Promise((r) => setTimeout(r, 20));
       const filed = await env.open().file(ask(env), { threadId: "thr-a" });
@@ -304,7 +303,7 @@ describe("wireHome", () => {
     try {
       const handle = createStoreHandle(() => new Database(env.file), {});
       const f = fakeBb();
-      const own = { projects: async () => env.projects, health: async () => ({}), healthy: async () => true } as unknown as ServeClient;
+      const own = { projects: async () => env.projects, health: async () => ({}), healthy: async () => true };
       const home = wireHome(f.bb, handle, cfg, { serve: own, sdk: new FakeSdk() });
       await new Promise((r) => setTimeout(r, 20));
       const filed = await env.open().file(ask(env), { threadId: "thr-a" });
@@ -401,7 +400,7 @@ describe("update request", () => {
 });
 
 describe("rpc-timing (bead mk-0zih8)", () => {
-  const timing = (f: ReturnType<typeof fakeBb>) => (f.bb as unknown as { log: { info: ReturnType<typeof vi.fn> } }).log.info.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith("rpc-timing"));
+  const timing = (f: ReturnType<typeof fakeBb>) => f.log.info.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith("rpc-timing"));
 
   it("logs handler and json time per call, and skips clickTiming", async () => {
     const f = fakeBb();
@@ -421,7 +420,7 @@ describe("rpc-timing (bead mk-0zih8)", () => {
       const f = fakeBb();
       wireHome(f.bb, createStoreHandle(() => new Database(":memory:"), {}), cfg, { serve });
       await vi.advanceTimersByTimeAsync(10_500);
-      const lines = (f.bb as unknown as { log: { info: ReturnType<typeof vi.fn> } }).log.info.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith("loop-lag10s"));
+      const lines = f.log.info.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith("loop-lag10s"));
       expect(lines.length).toBeGreaterThanOrEqual(1);
       expect(lines[0]).toMatch(/^loop-lag10s max=\d+ms over50=\d+ autarch_busy=\d+ms$/);
       f.disposers.forEach((d) => d());
@@ -436,7 +435,7 @@ describe("rpc-timing (bead mk-0zih8)", () => {
       const f = fakeBb();
       wireHome(f.bb, createStoreHandle(() => new Database(":memory:"), {}), cfg, { serve });
       await vi.advanceTimersByTimeAsync(10_500);
-      const lines = (f.bb as unknown as { log: { info: ReturnType<typeof vi.fn> } }).log.info.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith("loop-lag10s"));
+      const lines = f.log.info.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith("loop-lag10s"));
       expect(lines.length).toBe(0);
       f.disposers.forEach((d) => d());
     } finally {
@@ -446,7 +445,7 @@ describe("rpc-timing (bead mk-0zih8)", () => {
 
   it("a throwing logger leaves results unchanged, and null-id setViewing keeps its answer", async () => {
     const f = fakeBb();
-    (f.bb as unknown as { log: { info: ReturnType<typeof vi.fn> } }).log.info.mockImplementation(() => {
+    f.log.info.mockImplementation(() => {
       throw new Error("log down");
     });
     const home = wireHome(f.bb, createStoreHandle(() => new Database(":memory:"), {}), cfg, { serve });
@@ -488,7 +487,7 @@ describe("health reads (bead mk-0zih8)", () => {
     vi.useFakeTimers();
     try {
       const calls = { projects: 0, health: 0 };
-      const counting = { projects: async () => (calls.projects++, []), health: async () => (calls.health++, { build: { commit: "abc" } }), healthy: async () => true } as unknown as ServeClient;
+      const counting = { projects: async () => (calls.projects++, []), health: async () => (calls.health++, { build: { commit: "abc" } }), healthy: async () => true };
       const f = fakeBb();
       const home = wireHome(f.bb, createStoreHandle(() => new Database(":memory:"), {}), cfg, { serve: counting });
       const spy = vi.spyOn(performance, "now");

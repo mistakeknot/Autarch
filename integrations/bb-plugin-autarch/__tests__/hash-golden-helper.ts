@@ -22,7 +22,11 @@ export function hashes(row: any, metadata: Record<string, unknown> = {}) {
         ask = toV1(card, row.thread);
         if (row.generation > 1) {
             // The real generation projection, without constructing a live service.
-            const input = (Service.prototype as any).genInput.call({}, { id: 'fixture', projectId: 'fixture-project' }, card, row.thread, 'fp', row.generation, `card-fixture-g${row.generation - 1}`, { project_root: '/fixture', root_dev: '1', root_ino: '2', root_fsid: null });
+            const input = Service.prototype["genInput"].call(Object.create(Service.prototype), {
+                id: 'fixture', projectId: 'fixture-project', number: 1, key: 'FIXTURE-1', title: 'Fixture',
+                description: desc, status: 'todo', priority: 'none', dueDate: null, parentTaskId: null,
+                position: 0, createdAt: '', updatedAt: '', labelIds: [],
+            }, card, row.thread, 'fp', row.generation, `card-fixture-g${row.generation - 1}`, { project_root: '/fixture', root_dev: '1', root_ino: '2', root_fsid: null });
             ask = parseExistingAsk(JSON.parse(input.body_json));
         }
     }

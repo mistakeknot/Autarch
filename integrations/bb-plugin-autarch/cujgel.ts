@@ -19,7 +19,7 @@ class NumberToken { constructor(readonly text: string) {} }
 // keys to detect duplicate keys and fractions that JSON.parse would round away.
 function strictJSON(raw: string): unknown {
   try { JSON.parse(raw); } catch { return fail("JSON"); }
-  const tokens = raw.match(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}\[\]:,]/g)!;
+  const tokens = raw.match(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}[\]:,]/g)!;
   let i=0;
   const value = (): unknown => {
     const token=tokens[i++]!;

@@ -14,8 +14,8 @@ for (const v of vectors)
             desc += '\n```root-run\n' + Object.entries(v.root_run).map(([k, x]) => `${k}: ${x}`).join('\n') + '\n```';
         if (v.valid) {
             const c = parseCard(desc);
-            expect((c as any).subject_key ?? null).toEqual(v.metadata.subject_key ?? null);
-            expect((c as any).signals ?? null).toEqual(v.metadata.signals ?? null);
+            expect(c.subject_key ?? null).toEqual(v.metadata.subject_key ?? null);
+            expect(c.signals ?? null).toEqual(v.metadata.signals ?? null);
         }
         else
             expect(() => parseCard(desc)).toThrow();

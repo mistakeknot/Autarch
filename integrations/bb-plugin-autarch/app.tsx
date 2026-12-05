@@ -25,7 +25,7 @@ import type { AsksData, OnPick } from "./ui/asks.js";
 import { PickHoldBar, usePickHold } from "./ui/pickhold.js";
 import { QueueSurface, useIsPhone } from "./ui/inbox.js";
 import { ProjectFilterBar, useProjectFilter } from "./ui/projectfilter.js";
-import { COUNTS_FOLLOW_FILTER, filterAsks, filterQueue, hiddenIn, projectChoices, shownCount } from "./ui/projectfilterstore.js";
+import { filterAsks, filterQueue, hiddenIn, projectChoices, shownCount } from "./ui/projectfilterstore.js";
 import { IdeaDesk, IdeaDigest, type IdeaApi } from "./ui/ideas.js";
 import type { IdeaProject, IdeaView } from "./ideas.js";
 import { CatchupPanel, markedRows, markPlan, markResultText, normalizeCatchup, readableCatchup, SeenTracker, settleCatchup } from "./ui/catchup.js";
@@ -235,20 +235,20 @@ function useHomeData() {
 
 /** Posting a note on a card. A note id is stable per (target, text) until it is accepted, so a retry cannot post the comment twice. */
 function useNote(rpc: ReturnType<typeof useRpc<typeof rpcContract>>, onChanged: () => void) {
-  const noteIds = useMemo(() => new Map<string, string>(), []);
+  const noteIds = useRef(new Map<string, string>());
   return useCallback(
     async (target: { task_id: string } | { decision_id: string }, text: string, images?: OtherImage[]) => {
       const key = `${JSON.stringify(target)}|${text}|${imagesSig(images)}`;
-      const note_id = noteIds.get(key) ?? crypto.randomUUID().slice(0, 32);
-      noteIds.set(key, note_id);
+      const note_id = noteIds.current.get(key) ?? crypto.randomUUID().slice(0, 32);
+      noteIds.current.set(key, note_id);
       const r = await rpcOutcome(rpc.call("note", { ...target, text, note_id, ...(images && images.length > 0 ? { images } : {}) }));
       if (r.ok) {
-        noteIds.delete(key);
+        noteIds.current.delete(key);
         onChanged();
       }
       return r;
     },
-    [rpc, noteIds, onChanged],
+    [rpc, onChanged],
   );
 }
 
@@ -418,9 +418,6 @@ function HomePage({ subPath = "", experimental_activationId: activationId }: {
   /** The one Revoke: the asks list and the card-link view both use it. */
   const revoke = (approval_id: string) => act("Revoking the approval", rpc.call("revokeApproval", { approval_id }), refetch);
   const dispatch = (a: Parameters<typeof stackReducer>[1]) => setStack((s) => stackReducer(s, a));
-  // The key handler is registered once, so it reads the current stack through a ref.
-  const stackRef = useRef(stack);
-  stackRef.current = stack;
   const push = (panel: Panel) => dispatch({ type: "push", panel });
   const [update, setUpdate] = useState<UpdateInfoView | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);

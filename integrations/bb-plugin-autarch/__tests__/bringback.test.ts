@@ -97,7 +97,7 @@ describe("bring back", () => {
 
   it("carries the earlier card's Blocks threads to the new generation", async () => {
     const { r, t, g1 } = await ruled();
-    const db = (r.svc as any).db;
+    const db = r.db;
     db.prepare("INSERT OR IGNORE INTO decision_blocks(decision_id, ref) VALUES (?, ?)").run(g1.id, "thread:thr_b");
     const out = r.dele.bringBack(t.id, g1.id, "thr_a", {}, undefined, "unknown");
     if (!out.ok) throw new Error(out.error);

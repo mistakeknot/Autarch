@@ -74,7 +74,8 @@ describe("moreWaiting (the groups)", () => {
     expect(moreWaiting(base({ owed: [ask("a"), ask("b"), ask("c")] })).total).toBe(0);
   });
   it("a list the data lacks counts as none, and the phone still draws", () => {
-    const partial = { owed: [], settled: [], delegation: null, machineOwners: [] } as unknown as AsksData;
+    // @ts-expect-error exercise legacy partial payloads that predate the RPC type
+    const partial: AsksData = { owed: [], settled: [], delegation: null, machineOwners: [] };
     expect(moreWaiting(partial)).toEqual({ total: 0, groups: [] });
     expect(phone(partial)).not.toContain("data-inbox-more");
   });

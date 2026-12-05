@@ -7,6 +7,7 @@ import type { WakeAttribution } from "./wake-attribution.js";
 // Every state change goes through one Store transaction; this layer maps outcomes to
 // HTTP-shaped results and never holds state of its own.
 import { isOwnWordsForm } from "./ownwords.js";
+import { hasAsciiControl } from "./ascii.js";
 import { ImageStore, textSha, validateImages, type ImageIn, type PathsResult } from "./otherimages.js";
 import { createHash, randomUUID } from "node:crypto";
 import { buildFeed, renderFeed, type Feed } from "./feed.js";
@@ -288,7 +289,7 @@ export class Service {
       else if (row.op?.startsWith("unreadable:") || row.op?.startsWith("undelivered:")) wakeCause = "message";
     }
     // Keep the operation unchanged across attempts; omit malformed legacy references.
-    const wakeRef = row.op && row.op.length <= 200 && !/[\u0000-\u001f\u007f]/.test(row.op) ? row.op : undefined;
+    const wakeRef = row.op && row.op.length <= 200 && !hasAsciiControl(row.op) ? row.op : undefined;
     return { wakeCause, ...(wakeRef ? { wakeRef } : {}) };
   }
   private readonly entryGuards = new WeakMap<NonNullable<PickInput["guard"]>, string>();

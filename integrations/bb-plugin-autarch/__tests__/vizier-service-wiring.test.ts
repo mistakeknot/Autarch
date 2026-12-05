@@ -4,12 +4,11 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Store, type StoreHandle } from "../store.js";
 import { wireHome, type HomeConfig, type VizierSettingsSource } from "../server.js";
-import type { ServeClient } from "../serve.js";
 import { FakeTasks } from "./tasks-fake.js";
 
 const VIZ = "thr_viz";
 const PREFIX = "Masaq' | vizier";
-const serve = { projects: async () => [], health: async () => ({ build: { commit: "abc" } }), healthy: async () => true } as unknown as ServeClient;
+const serve = { projects: async () => [], health: async () => ({ build: { commit: "abc" } }), healthy: async () => true };
 
 interface Ev {
   id: string;

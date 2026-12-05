@@ -71,7 +71,10 @@ describe("governor service", () => {
       db.prepare("INSERT INTO quota_governor_samples VALUES (?,?,?,?)").run(id, ...point);
     }
     // Both original decision functions exclude the apparently future reading.
-    expect(measurePace(recorded.accounts, recorded.now, DEFAULTS, recorded.samples as unknown as Record<string, [number, number, number][]>)).toEqual(recorded.result);
+    const samples = Object.fromEntries(Object.entries(recorded.samples).map(([id, points]) => [
+      id, points.map(([hour, utilization, time]): [number, number, number] => [hour, utilization, time]),
+    ]));
+    expect(measurePace(recorded.accounts, recorded.now, DEFAULTS, samples)).toEqual(recorded.result);
     await g.tick();
     expect(g.view().decision?.pace).toBeCloseTo(recorded.completedResult[0] as number, 12);
     expect(g.view().decision?.note).toBe(recorded.completedResult[1]);

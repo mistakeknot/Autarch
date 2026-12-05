@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { CODE_VERSION, MIGRATIONS, migrate } from "../migrations.js";
 import { identity, normalizedJson, parseAsk, revision } from "../model.js";
 import { PUSH_METHOD, PUSH_PLUGIN_ID, RpcNotifier, type Notifier, type PushRequest, type PushResult } from "../notifier.js";
-import type { Service } from "../service.js";
+import { Service } from "../service.js";
 import { askRows, timeToAnswer } from "../pushtiming.js";
 import { tmpDir } from "./helpers.js";
 import { cleanupEnvs, opened, rig } from "./card-rig.js";
@@ -210,7 +210,7 @@ describe("the push on a legacy ask", () => {
     expect(n.calls).toHaveLength(1);
     n.mode = "ok";
     env.clock.t += 60_000;
-    (svc as any).pushFor(id); // passes the eligibility check; the call itself is a microtask later
+    svc["pushFor"](id); // passes the eligibility check; the call itself is a microtask later
     expect(svc.store.withdrawDecision(id, "no longer needed")).toBe(true);
     await svc.drainPushes();
     expect(n.calls).toHaveLength(1);
@@ -481,7 +481,7 @@ describe("retrying a lost push", () => {
     await r.svc.drainPushes();
     expect(state(r, newest.id)).toMatchObject({ push_sent_at: null, push_attempts: 1 });
     r.advance(10 * 3_600_000);
-    const nowIso = (r.svc as any).now() as string;
+    const nowIso = r.svc.time();
     const proto = r.db.prepare("SELECT * FROM decisions WHERE id = ?").get(newest.id) as Record<string, unknown>;
     const cols = Object.keys(proto);
     const ins = r.db.prepare(`INSERT INTO decisions (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`);
@@ -538,7 +538,7 @@ describe("retrying a lost push", () => {
     n.calls.length = 0;
     r.advance(10 * 3_600_000);
     // the query reads the partial index, not the table
-    const q = (r.svc as any).retryQuery() as { sql: string; params: Record<string, string> };
+    const q = r.svc["retryQuery"]();
     const plan = (r.db.prepare(`EXPLAIN QUERY PLAN ${q.sql}`).all(q.params) as { detail: string }[]).map((x) => x.detail).join("\n");
     expect(plan).toContain("decisions_blocker_pending");
     expect(plan).not.toMatch(/SCAN d(?! USING)/);
@@ -579,9 +579,9 @@ describe("retrying a lost push", () => {
     await r.svc.drainPushes();
     const gens = r.gens(t.id);
     expect(gens.length).toBeGreaterThan(1);
-    const q = (r.svc as any).retryQuery() as { sql: string; params: Record<string, string> };
+    const q = r.svc["retryQuery"]();
     r.advance(10 * 3_600_000);
-    expect(r.db.prepare(q.sql).all((r.svc as any).retryQuery().params)).toEqual([]);
+    expect(r.db.prepare(q.sql).all(r.svc["retryQuery"]().params)).toEqual([]);
     const open = r.db.prepare("SELECT COUNT(*) AS c FROM decisions WHERE urgency = 'blocker' AND push_sent_at IS NULL AND COALESCE(push_attempts, 0) < 6 AND withdrawn_at IS NULL AND resolved_at IS NULL").get() as { c: number };
     expect(open.c).toBe(0);
     expect(n.calls).toHaveLength(1);
@@ -607,7 +607,7 @@ describe("retrying a lost push", () => {
     expect(n.calls[1]!.body).toContain("Rewritten during the backoff");
     expect(state(r, gens[1]!.id)).toMatchObject({ push_id: "push-2" });
     // the stale first generation never speaks for the ask
-    (r.svc as any).pushFor(g1.id);
+    r.svc["pushFor"](g1.id);
     await r.svc.drainPushes();
     expect(n.calls).toHaveLength(2);
   });
@@ -616,7 +616,7 @@ describe("retrying a lost push", () => {
     const closers: [string, (r: ReturnType<typeof rig>, id: string) => void][] = [
       ["answered", (r, id) => void expect(r.mkPick(id)).toMatchObject({ ok: true })],
       ["withdrawn", (r, id) => void expect(r.svc.store.withdrawDecision(id, "no longer needed")).toBe(true)],
-      ["resolved", (r, id) => void r.db.prepare("UPDATE decisions SET resolved_at = ? WHERE id = ?").run((r.svc as any).now(), id)],
+      ["resolved", (r, id) => void r.db.prepare("UPDATE decisions SET resolved_at = ? WHERE id = ?").run(r.svc.time(), id)],
     ];
     for (const [label, close] of closers) {
       const { r, n } = setup();
@@ -627,7 +627,7 @@ describe("retrying a lost push", () => {
       close(r, g1.id);
       n.mode = "ok";
       r.advance(10 * 3_600_000);
-      (r.svc as any).pushFor(g1.id); // the direct path (a replayed filing request)
+      r.svc["pushFor"](g1.id); // the direct path (a replayed filing request)
       r.svc.reconcileAll();
       await r.svc.drainPushes();
       expect(n.calls, label).toHaveLength(1);
@@ -642,7 +642,7 @@ describe("retrying a lost push", () => {
     // the process dies before the push answers: the row has urgency and no push
     r.db.prepare("UPDATE decisions SET push_attempts = NULL, push_last_attempt_at = NULL WHERE id = ?").run(g1.id);
     const n2 = new FakeNotifier();
-    const svc2 = new (r.svc.constructor as new (d: any) => Service)({ ...(r.svc as any).deps, notifier: n2 });
+    const svc2 = new Service({ ...r.svc["deps"], notifier: n2 });
     svc2.start();
     await svc2.drainPushes();
     svc2.stop();

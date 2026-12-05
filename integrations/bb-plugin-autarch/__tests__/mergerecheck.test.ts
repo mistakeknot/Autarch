@@ -436,7 +436,7 @@ describe("merge recheck looks twice before it brings a card back (bead mk-qepye)
     await m.pass(); // gone from the window: no second look, nothing brought back
     expect(calls).toHaveLength(1);
     expect(r.gens(t.id)).toHaveLength(1);
-    expect((m as any).firstOpen.size).toBe(0);
+    expect(m["firstOpen"].size).toBe(0);
   });
 
   it("keeps the two-hour bound: a pick older than two hours is never looked at", async () => {
