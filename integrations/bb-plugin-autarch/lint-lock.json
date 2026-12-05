@@ -11,14 +11,17 @@
   "__tests__/delegation.test.ts": {
     "as_unknown_as": 1
   },
-  "__tests__/ghsync.test.ts": {
+  "__tests__/fixtures/v6-reader/card-metadata.ts": {
+    "as_unknown_as": 1
+  },
+  "__tests__/fixtures/v6-reader/feed.ts": {
     "lint_disable": 1
   },
-  "__tests__/home-wiring.test.ts": {
-    "as_unknown_as": 4
-  },
-  "__tests__/later-ui.test.tsx": {
+  "__tests__/fixtures/v6-reader/model.ts": {
     "as_unknown_as": 1
+  },
+  "__tests__/ghsync.test.ts": {
+    "lint_disable": 1
   },
   "__tests__/later.test.ts": {
     "as_any": 1
@@ -29,14 +32,8 @@
   "__tests__/other-box.test.ts": {
     "as_any": 5
   },
-  "__tests__/queue.test.ts": {
-    "as_any": 5
-  },
   "__tests__/review-fixes.test.tsx": {
     "as_unknown_as": 7
-  },
-  "__tests__/service.test.ts": {
-    "as_any": 1
   },
   "__tests__/tasks-fake.ts": {
     "as_any": 1
@@ -47,12 +44,9 @@
   "__tests__/v2-home.ts": {
     "as_unknown_as": 1
   },
-  "__tests__/your-move-ui.test.tsx": {
-    "as_unknown_as": 1
-  },
   "app.tsx": {
-    "as_unknown_as": 5,
-    "oxlint_warning": 5
+    "as_unknown_as": 4,
+    "oxlint_warning": 4
   },
   "e2e/real.ts": {
     "as_unknown_as": 2
@@ -70,13 +64,13 @@
     "as_unknown_as": 1
   },
   "server.ts": {
-    "as_unknown_as": 5
+    "as_unknown_as": 3
   },
   "ui/asks.tsx": {
     "lint_disable": 1,
     "oxlint_warning": 1
   },
   "ui/inbox.tsx": {
-    "oxlint_warning": 2
+    "oxlint_warning": 1
   }
 }
