@@ -2,14 +2,42 @@ import { readFileSync } from "node:fs";
 import { afterEach, expect, it } from "vitest";
 import { readStoredAsk } from "../askbody.js";
 import { Asks } from "../asks.js";
+import { cardFingerprint, parseCard, toV1 } from "../cards.js";
 import { Catchup } from "../catchup.js";
 import { homeCli } from "../cli.js";
+import { identity, normalizedJson, revision } from "../model.js";
 import { cleanupEnvs, rig, T1 } from "./card-rig.js";
 
 afterEach(cleanupEnvs);
 
 const target = { repo: "o/r", number: 211, head: "58814293" + "a".repeat(32) };
 const outcome = { schema: 1, kind: "merge", target: { prs: [target] }, by_when: { after_seconds: 7200 } };
+
+const writerFixtures = new URL("../../../testdata/pr-target-writer/", import.meta.url);
+const numberSpellings: { identity: string; revision: string; equivalent: string[]; invalid: string[] } =
+  JSON.parse(readFileSync(new URL("number-spellings.json", writerFixtures), "utf8"));
+
+function readNumberCard(number: string) {
+  const description = readFileSync(new URL("flag-only.md", writerFixtures), "utf8")
+    .replace('"number":211,', `"number":${number},`);
+  const card = parseCard(description);
+  return { card, ask: toV1(card, "thr_fixture") };
+}
+
+it.each(numberSpellings.equivalent)("canonicalizes PR number %s when reading a card", number => {
+  const baseline = readNumberCard("211");
+  const { card, ask } = readNumberCard(number);
+  expect(ask.pr_target).toEqual(target);
+  expect(identity(ask)).toBe(numberSpellings.identity);
+  expect(revision(ask)).toBe(numberSpellings.revision);
+  expect(normalizedJson(ask)).toBe(normalizedJson(baseline.ask));
+  const context = { title: "Ship it?", thread: "thr_fixture", tasksProject: "fixture-project" };
+  expect(cardFingerprint({ ...context, card })).toBe(cardFingerprint({ ...context, card: baseline.card }));
+});
+
+it.each(numberSpellings.invalid)("refuses invalid PR number %s when reading a card", number => {
+  expect(() => readNumberCard(number)).toThrow(/pr_target/);
+});
 
 it.each(["flag-only", "flag-and-typed", "typed-only", "old-card"])(
   "retains the Go writer's %s card through Home restart",

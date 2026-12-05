@@ -1,0 +1,6 @@
+{
+  "identity": "7ef98f0859d8613f3e7abf920834d33c80410bd1e92a94cdb53e43bcb20d5a8a",
+  "revision": "be092654b3ca5301fefc90311650f91f1964b5a7a8a19dd745a31afd89a78e86",
+  "equivalent": ["211", "211.0", "2.11e2"],
+  "invalid": ["211.5", "0", "-1", "1000000000", "1e400", "\"211\"", "null"]
+}
