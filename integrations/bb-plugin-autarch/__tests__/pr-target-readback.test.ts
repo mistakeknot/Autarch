@@ -14,7 +14,7 @@ const target = { repo: "o/r", number: 211, head: "58814293" + "a".repeat(32) };
 const outcome = { schema: 1, kind: "merge", target: { prs: [target] }, by_when: { after_seconds: 7200 } };
 
 const writerFixtures = new URL("../../../testdata/pr-target-writer/", import.meta.url);
-const numberSpellings: { identity: string; revision: string; equivalent: string[]; invalid: string[] } =
+const numberSpellings: { valid: { identity: string; revision: string; equivalent: string[] }[]; invalid: string[] } =
   JSON.parse(readFileSync(new URL("number-spellings.json", writerFixtures), "utf8"));
 
 function readNumberCard(number: string) {
@@ -24,16 +24,19 @@ function readNumberCard(number: string) {
   return { card, ask: toV1(card, "thr_fixture") };
 }
 
-it.each(numberSpellings.equivalent)("canonicalizes PR number %s when reading a card", number => {
-  const baseline = readNumberCard("211");
-  const { card, ask } = readNumberCard(number);
-  expect(ask.pr_target).toEqual(target);
-  expect(identity(ask)).toBe(numberSpellings.identity);
-  expect(revision(ask)).toBe(numberSpellings.revision);
-  expect(normalizedJson(ask)).toBe(normalizedJson(baseline.ask));
-  const context = { title: "Ship it?", thread: "thr_fixture", tasksProject: "fixture-project" };
-  expect(cardFingerprint({ ...context, card })).toBe(cardFingerprint({ ...context, card: baseline.card }));
-});
+for (const group of numberSpellings.valid) {
+  const [canonical] = group.equivalent;
+  it.each(group.equivalent)("canonicalizes PR number %s when reading a card", number => {
+    const baseline = readNumberCard(canonical);
+    const { card, ask } = readNumberCard(number);
+    expect(ask.pr_target).toEqual({ ...target, number: Number(canonical) });
+    expect(identity(ask)).toBe(group.identity);
+    expect(revision(ask)).toBe(group.revision);
+    expect(normalizedJson(ask)).toBe(normalizedJson(baseline.ask));
+    const context = { title: "Ship it?", thread: "thr_fixture", tasksProject: "fixture-project" };
+    expect(cardFingerprint({ ...context, card })).toBe(cardFingerprint({ ...context, card: baseline.card }));
+  });
+}
 
 it.each(numberSpellings.invalid)("refuses invalid PR number %s when reading a card", number => {
   expect(() => readNumberCard(number)).toThrow(/pr_target/);

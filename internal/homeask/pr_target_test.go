@@ -241,8 +241,11 @@ func TestPRTargetNumberSpellings(t *testing.T) {
 		t.Fatal(err)
 	}
 	var spellings struct {
-		Identity, Revision  string
-		Equivalent, Invalid []string
+		Valid []struct {
+			Identity, Revision string
+			Equivalent         []string
+		}
+		Invalid []string
 	}
 	if err := json.Unmarshal(raw, &spellings); err != nil {
 		t.Fatal(err)
@@ -255,26 +258,36 @@ func TestPRTargetNumberSpellings(t *testing.T) {
 		}
 		return card.ToV1("thr_fixture")
 	}
-	baseline, err := read("211")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, number := range spellings.Equivalent {
-		t.Run(number, func(t *testing.T) {
-			ask, err := read(number)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got, want := Revision(ask), spellings.Revision; got != want {
-				t.Errorf("revision = %s, want %s", got, want)
-			}
-			if got, want := Identity(ask), spellings.Identity; got != want {
-				t.Errorf("identity = %s, want %s", got, want)
-			}
-			if got, want := NormalizedJSON(ask), NormalizedJSON(baseline); got != want {
-				t.Errorf("normalized ask = %s, want %s", got, want)
-			}
-		})
+	for _, group := range spellings.Valid {
+		canonical := group.Equivalent[0]
+		baseline, err := read(canonical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, number := range group.Equivalent {
+			t.Run(number, func(t *testing.T) {
+				ask, err := read(number)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var target struct{ Number json.RawMessage }
+				if err := json.Unmarshal(ask.PRTarget, &target); err != nil {
+					t.Fatal(err)
+				}
+				if got := string(target.Number); got != canonical {
+					t.Errorf("PR target number = %s, want %s", got, canonical)
+				}
+				if got := Revision(ask); got != group.Revision {
+					t.Errorf("revision = %s, want %s", got, group.Revision)
+				}
+				if got := Identity(ask); got != group.Identity {
+					t.Errorf("identity = %s, want %s", got, group.Identity)
+				}
+				if got, want := NormalizedJSON(ask), NormalizedJSON(baseline); got != want {
+					t.Errorf("normalized ask = %s, want %s", got, want)
+				}
+			})
+		}
 	}
 	for _, number := range spellings.Invalid {
 		t.Run(number, func(t *testing.T) {
