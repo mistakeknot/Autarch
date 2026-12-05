@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -230,6 +232,56 @@ func TestNormalizeRejectsMalformedPRTarget(t *testing.T) {
 	}
 }
 
+type numberSpellingsFixture struct {
+	Valid []struct {
+		Identity, Revision string
+		Equivalent         []string
+	}
+	Invalid []string
+}
+
+var canonicalDecimalPRNumber = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+func readNumberSpellingsFixture(raw []byte) (numberSpellingsFixture, error) {
+	const fixture = "number-spellings.json"
+	var spellings numberSpellingsFixture
+	if err := json.Unmarshal(raw, &spellings); err != nil {
+		return numberSpellingsFixture{}, fmt.Errorf("%s: %w", fixture, err)
+	}
+	if len(spellings.Valid) == 0 {
+		return numberSpellingsFixture{}, fmt.Errorf("%s: valid must be a nonempty array", fixture)
+	}
+	for i, group := range spellings.Valid {
+		if len(group.Equivalent) == 0 {
+			return numberSpellingsFixture{}, fmt.Errorf("%s: valid[%d].equivalent has no first spelling", fixture, i)
+		}
+		if first := group.Equivalent[0]; !canonicalDecimalPRNumber.MatchString(first) {
+			return numberSpellingsFixture{}, fmt.Errorf("%s: valid[%d].equivalent[0] must be a canonical decimal integer, got %q", fixture, i, first)
+		}
+	}
+	return spellings, nil
+}
+
+func TestPRTargetNumberSpellingsFixture(t *testing.T) {
+	for _, tc := range []struct{ name, fixture, diagnostic string }{
+		{"missing valid", `{"invalid":[]}`, "valid must be a nonempty array"},
+		{"empty valid", `{"valid":[],"invalid":[]}`, "valid must be a nonempty array"},
+		{"non-array valid", `{"valid":{},"invalid":[]}`, "json: cannot unmarshal object"},
+		{"missing equivalent", `{"valid":[{}],"invalid":[]}`, "valid[0].equivalent has no first spelling"},
+		{"empty equivalent", `{"valid":[{"equivalent":[]}],"invalid":[]}`, "valid[0].equivalent has no first spelling"},
+		{"decimal first", `{"valid":[{"equivalent":["211.0","211"]}],"invalid":[]}`, "valid[0].equivalent[0] must be a canonical decimal integer"},
+		{"exponent first", `{"valid":[{"equivalent":["2.11e2","211"]}],"invalid":[]}`, "valid[0].equivalent[0] must be a canonical decimal integer"},
+		{"leading zero", `{"valid":[{"equivalent":["0211","211"]}],"invalid":[]}`, "valid[0].equivalent[0] must be a canonical decimal integer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := readNumberSpellingsFixture([]byte(tc.fixture))
+			if err == nil || !strings.Contains(err.Error(), "number-spellings.json: "+tc.diagnostic) {
+				t.Fatalf("want fixture diagnostic %q, got %v", tc.diagnostic, err)
+			}
+		})
+	}
+}
+
 func TestPRTargetNumberSpellings(t *testing.T) {
 	const fixtureDir = "../../testdata/pr-target-writer/"
 	description, err := os.ReadFile(fixtureDir + "flag-only.md")
@@ -240,14 +292,8 @@ func TestPRTargetNumberSpellings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var spellings struct {
-		Valid []struct {
-			Identity, Revision string
-			Equivalent         []string
-		}
-		Invalid []string
-	}
-	if err := json.Unmarshal(raw, &spellings); err != nil {
+	spellings, err := readNumberSpellingsFixture(raw)
+	if err != nil {
 		t.Fatal(err)
 	}
 	read := func(number string) (Ask, error) {
