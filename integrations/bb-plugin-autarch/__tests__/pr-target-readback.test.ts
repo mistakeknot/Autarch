@@ -21,7 +21,12 @@ type NumberSpellingsFixture = {
 
 function readNumberSpellingsFixture(raw: string): NumberSpellingsFixture {
   const fixture = "number-spellings.json";
-  const spellings: NumberSpellingsFixture = JSON.parse(raw);
+  let spellings: NumberSpellingsFixture;
+  try {
+    spellings = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`${fixture}: ${String(error)}`, { cause: error });
+  }
   if (!Array.isArray(spellings?.valid) || spellings.valid.length === 0) {
     throw new Error(`${fixture}: valid must be a nonempty array`);
   }
@@ -48,6 +53,11 @@ it.each([
   ["leading zero", '{"valid":[{"equivalent":["0211","211"]}],"invalid":[]}', "valid[0].equivalent[0] must be a canonical decimal integer"],
 ])("rejects the number spelling fixture with %s", (_name, raw, diagnostic) => {
   expect(() => readNumberSpellingsFixture(raw)).toThrow("number-spellings.json: " + diagnostic);
+});
+
+it("names the number spelling fixture and preserves parser context for malformed JSON", () => {
+  expect(() => readNumberSpellingsFixture('{"valid":'))
+    .toThrow(/^number-spellings\.json: SyntaxError: .+/);
 });
 
 const numberSpellings = readNumberSpellingsFixture(readFileSync(new URL("number-spellings.json", writerFixtures), "utf8"));
