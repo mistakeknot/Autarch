@@ -2141,6 +2141,7 @@ export class Service {
       revision: revision(ask),
       semantic_key: semanticKey(ask),
       subject: ask.subject ?? "",
+      ...(ask.subject ? {} : { display_title: task.title }),
       kind: ask.kind,
       ask_key: ask.ask_key,
       project: ask.project,
