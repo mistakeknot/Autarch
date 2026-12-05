@@ -102,6 +102,8 @@ export interface DecisionInput {
   generation?: number | null;
   tasks_project_id?: string | null;
   card_fp?: string | null;
+  /** Exact Tasks title observed when materializing a card with no explicit subject. */
+  display_title?: string;
   /** "blocker" asks for a phone push at filing; null is unset. */
   urgency?: "blocker" | null;
   at?: string;
@@ -114,6 +116,15 @@ export interface RegistryRow {
   decision_id: string;
   thread: string | null;
   at: string;
+}
+
+interface CardTitleGeneration {
+  id: string;
+  task_id: string;
+  generation: number;
+  supersedes: string | null;
+  filed_at: string;
+  subject: string;
 }
 
 export interface MentionInput {
@@ -654,6 +665,21 @@ export class Store {
     return this.db.prepare("SELECT * FROM events WHERE seq > ? ORDER BY seq").all(afterSeq) as never;
   }
 
+  /** One entry per generation, in lineage order. Null means no display title was recorded. */
+  cardTitleHistory(taskId: string): (CardTitleGeneration & { display_title: string | null })[] {
+    const rows = this.db.prepare(
+      `SELECT d.id, d.task_id, d.generation, d.supersedes, d.filed_at, d.subject, e.detail_json
+       FROM decisions d
+       LEFT JOIN events e ON e.decision_id = d.id AND e.type IN ('filed', 'replaced')
+       WHERE d.task_id = ? AND d.source = 'card'
+       ORDER BY d.generation`,
+    ).all(taskId) as (CardTitleGeneration & { detail_json: string | null })[];
+    return rows.map(({ detail_json, ...generation }) => {
+      const detail = detail_json === null ? null : JSON.parse(detail_json) as { display_title?: unknown };
+      return { ...generation, display_title: typeof detail?.display_title === "string" ? detail.display_title : null };
+    });
+  }
+
   // ---- filing -------------------------------------------------------------
 
   /** File a decision. A request_id conflict returns the registry row and inserts nothing. */
@@ -670,7 +696,7 @@ export class Store {
       this.hook("registry-inserted");
       this.insertDecisionRow(d, at);
       if (d.obligations?.length) this.insertObligationRows(d.id, d.obligations, false);
-      this.event("filed", d.id, { request_id: d.request_id, kind: d.kind });
+      this.event("filed", d.id, { request_id: d.request_id, kind: d.kind, display_title: d.display_title });
       return { inserted: true, decision_id: d.id };
     });
   }
@@ -809,7 +835,9 @@ export class Store {
              SELECT ?, thread, request_id, at FROM mentions WHERE decision_id = ?`,
           )
           .run(d.id, prevId);
-        this.event(mode === "replace" ? "replaced" : mode === "bringback" ? "brought-back" : "overridden", d.id, { supersedes: prevId, ...(origin ? { origin } : {}) });
+        this.event(mode === "replace" ? "replaced" : mode === "bringback" ? "brought-back" : "overridden", d.id, {
+          supersedes: prevId, ...(origin ? { origin } : {}), display_title: d.display_title,
+        });
         return { ok: true, decision_id: d.id } as const;
       }
       // Refused: undo the registry row, then say why, in this same transaction.
