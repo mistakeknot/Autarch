@@ -1,6 +1,15 @@
 {
-  "identity": "7ef98f0859d8613f3e7abf920834d33c80410bd1e92a94cdb53e43bcb20d5a8a",
-  "revision": "be092654b3ca5301fefc90311650f91f1964b5a7a8a19dd745a31afd89a78e86",
-  "equivalent": ["211", "211.0", "2.11e2"],
+  "valid": [
+    {
+      "identity": "7ef98f0859d8613f3e7abf920834d33c80410bd1e92a94cdb53e43bcb20d5a8a",
+      "revision": "be092654b3ca5301fefc90311650f91f1964b5a7a8a19dd745a31afd89a78e86",
+      "equivalent": ["211", "211.0", "2.11e2"]
+    },
+    {
+      "identity": "128486bf6f2e1a71da0bf979b2aec17324ce7ee4e265724449cb93aa31ba1991",
+      "revision": "0a30542136afe03d411d344eef14a4618a57f129ff6057fa70677fd5a3f91529",
+      "equivalent": ["999999999", "999999999.0", "9.99999999e8"]
+    }
+  ],
   "invalid": ["211.5", "0", "-1", "1000000000", "1e400", "\"211\"", "null"]
 }
