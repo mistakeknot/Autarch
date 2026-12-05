@@ -53,6 +53,7 @@ import type { OnPick } from "./onpick.js";
 import type { HeadReader } from "./pickhead.js";
 import type { ThreadRow } from "./delegation.js";
 import type { DecisionInput, ObligationInput, ObligationRow, PickActionRow, PickInput, PickRow, Store } from "./store.js";
+import { readScriptReceipts, scriptConfirmation, type ScriptReceipt } from "./script-receipts.js";
 
 export interface ProjectInfo {
   name: string;
@@ -1984,6 +1985,105 @@ export class Service {
   currentGeneration(taskId: string): Row | undefined {
     return this.db.prepare("SELECT * FROM decisions WHERE task_id = ? ORDER BY generation DESC LIMIT 1").get(taskId) as Row | undefined;
   }
+
+  /** Reconcile the normal poll's fresh task snapshots against the one local producer log. */
+  async reconcileScriptReceipts(tasks: readonly Task[], log: string, client: TasksClient): Promise<boolean> {
+    const pending = this.db.prepare(`
+      SELECT d.id, d.task_id, d.card_fp, d.thread, s.script_path, s.sha256 FROM script_receipt_confirmations s
+      JOIN decisions d ON d.id = s.decision_id JOIN cards c ON c.task_id = d.task_id
+      WHERE s.receipt_id IS NULL AND c.state = 'open' AND c.labelled = 1 AND c.deleted_at IS NULL
+        AND d.withdrawn_at IS NULL AND d.resolved_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM picks p WHERE p.decision_id = d.id)
+        AND d.generation = (SELECT MAX(generation) FROM decisions WHERE task_id = d.task_id)
+    `).all() as { id: string; task_id: string; card_fp: string; thread: string; script_path: string; sha256: string }[];
+    if (!pending.length) return false;
+    const cards = new Map(tasks.map(task => [task.id, task]));
+    const candidates = new Map<string, { task: Task; artifact: string }>();
+    for (const d of pending) {
+      const task = cards.get(d.task_id);
+      if (!task) continue;
+      try {
+        const card = parseCard(task.description);
+        if (scriptConfirmation(card) && d.card_fp === cardFingerprint({ title: task.title, card, thread: d.thread, tasksProject: task.projectId })) {
+          candidates.set(d.id, { task, artifact: `${d.script_path}\n${d.sha256}` });
+        }
+      } catch { /* A malformed or changing card cannot be completed. */ }
+    }
+    if (!candidates.size) return false;
+    const receipts = await readScriptReceipts(log);
+    if (!receipts.length) return false;
+    const reported = new Set(receipts.map(receipt => `${receipt.path}\n${receipt.sha256}`));
+    const artifacts = new Set<string>();
+    for (const [id, { task, artifact }] of candidates) {
+      if (reported.has(artifact)) {
+        // Refresh after the filesystem read, which may have overlapped a Tasks edit.
+        const fresh = await client.taskState(task.id);
+        if (fresh.state === "labelled" && fresh.task.updatedAt === task.updatedAt &&
+            fresh.task.key === task.key && fresh.task.status === task.status &&
+            fresh.task.title === task.title && fresh.task.description === task.description &&
+            fresh.task.projectId === task.projectId) {
+          artifacts.add(artifact);
+          continue;
+        }
+      }
+      candidates.delete(id);
+    }
+    if (!candidates.size) return false;
+
+    return this.store.atomically(() => {
+      const now = this.now();
+      // Use the generation's lifetime at report time. A later human pick or edit
+      // cannot turn a previously ambiguous receipt into evidence for a different card.
+      const eligibleAtReport = this.db.prepare(`
+        SELECT d.id FROM script_receipt_confirmations s
+        JOIN decisions d ON d.id = s.decision_id JOIN cards c ON c.task_id = d.task_id
+        LEFT JOIN picks p ON p.decision_id = d.id
+        WHERE s.script_path = @path AND s.sha256 = @sha256 AND d.filed_at < @at
+          AND (@key IS NULL OR (c.card_key = @key AND d.generation = @generation))
+          AND (d.resolved_at IS NULL OR d.resolved_at >= @at)
+          AND (d.withdrawn_at IS NULL OR d.withdrawn_at >= @at)
+          AND (p.picked_at IS NULL OR p.picked_at >= @at)
+          AND NOT EXISTS (SELECT 1 FROM decisions next WHERE next.task_id = d.task_id
+            AND next.generation > d.generation AND next.filed_at < @at)
+      `);
+      const matches = new Map<string, ScriptReceipt | null>();
+      for (const receipt of receipts) {
+        if (receipt.at > now || !artifacts.has(`${receipt.path}\n${receipt.sha256}`)) continue;
+        const targets = eligibleAtReport.all({
+          ...receipt, key: receipt.binding?.key ?? null, generation: receipt.binding?.generation ?? null,
+        }) as { id: string }[];
+        for (const target of targets) {
+          if (!candidates.has(target.id)) continue;
+          // An ambiguous record blocks all its possible targets, even if another record is bound.
+          matches.set(target.id, targets.length === 1 && !receipt.duplicate && !matches.has(target.id) ? receipt : null);
+        }
+      }
+      let changed = false;
+      for (const [id, receipt] of matches) {
+        if (receipt?.result === "ok" && this.completeScriptConfirmation(id, receipt, now)) changed = true;
+      }
+      return changed;
+    });
+  }
+
+  /** Called under the same immediate transaction as matching. No pick or external write-back. */
+  private completeScriptConfirmation(id: string, receipt: ScriptReceipt, now: string): boolean {
+    const decision = this.store.decision(id) as (Row & { task_id: string }) | undefined;
+    if (!decision || this.currentGeneration(decision.task_id)?.id !== id || !this.isOwed(id)) return false;
+    const card = this.cardRow(decision.task_id);
+    if (card?.state !== "open" || !card.labelled || card.deleted_at ||
+        !(OPEN_STATUSES as readonly string[]).includes(card.status)) return false;
+    const claim = this.db.prepare(`
+      UPDATE script_receipt_confirmations SET receipt_id = @receipt, reported_at = @at
+      WHERE decision_id = @id AND receipt_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM script_receipt_confirmations WHERE receipt_id = @receipt)
+    `).run({ id, receipt: receipt.id, at: receipt.at });
+    if (!claim.changes) return false;
+    this.db.prepare("UPDATE decisions SET resolved_at = ?, updated_at = ? WHERE id = ?").run(now, now, id);
+    this.patchCard(decision.task_id, { state: "closed", display_reason: null, next_check_at: null });
+    this.store.recordEvent("script-confirmation-completed", id, { receipt_id: receipt.id, reported_at: receipt.at });
+    return true;
+  }
   private hasPick(taskId: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM picks k JOIN decisions d ON d.id = k.decision_id WHERE d.task_id = ?").get(taskId);
   }
@@ -2045,6 +2145,17 @@ export class Service {
     const row = this.cardRow(task.id)!;
     const latest = this.currentGeneration(task.id);
     if (!latest) return this.materializeNew(task, card, parseErr, ctx, row);
+    if (latest.resolved_at) {
+      // Tasks can accept an edit in between the final read and Home's commit.
+      // Leave an audit event once if that edit arrives after this click closed.
+      const fingerprint = card && cardFingerprint({ title: task.title, card, thread: latest.thread, tasksProject: task.projectId });
+      if (fingerprint !== latest.card_fp) this.store.atomically(() => {
+        const completed = this.db.prepare("SELECT 1 FROM script_receipt_confirmations WHERE decision_id = ? AND receipt_id IS NOT NULL").get(latest.id);
+        const noted = this.db.prepare("SELECT 1 FROM events WHERE decision_id = ? AND type = 'script-confirmation-edited-after-completion'").get(latest.id);
+        if (completed && !noted) this.store.recordEvent("script-confirmation-edited-after-completion", latest.id);
+      });
+      return;
+    }
 
     if (this.hasPick(task.id)) {
       if (this.overrideOpen(latest)) {
@@ -2071,7 +2182,10 @@ export class Service {
     if (!latest.withdrawn_at) {
       if (!ev.ok) this.invalidate(latest, ev.reason, ev.routing);
       else if (ev.fp !== latest.card_fp) this.replaceGeneration(task, ev, latest);
-      else if (row.state !== "open") this.patchCard(task.id, { state: "open", display_reason: null });
+      else if (row.state !== "open") this.store.atomically(() => {
+        const current = this.currentGeneration(task.id);
+        if (current?.id === latest.id && !current.resolved_at) this.patchCard(task.id, { state: "open", display_reason: null });
+      });
     } else if (ev.ok) {
       this.reopenGeneration(task, ev, latest); // T5
     }
@@ -2164,7 +2278,12 @@ export class Service {
     };
   }
 
-  private snapshotBlocks(decisionId: string, card: Card): void {
+  private snapshotCard(decisionId: string, card: Card): void {
+    const confirmation = scriptConfirmation(card);
+    if (confirmation) {
+      this.db.prepare("INSERT INTO script_receipt_confirmations(decision_id,script_path,sha256) VALUES (?,?,?)")
+        .run(decisionId, confirmation.path, confirmation.sha256);
+    }
     if(card.cujgel_json) this.db.prepare("INSERT INTO decision_cujgel(decision_id,body_json) VALUES (?,?)").run(decisionId,card.cujgel_json);
     const ins = this.db.prepare("INSERT OR IGNORE INTO decision_blocks(decision_id, ref) VALUES (?, ?)");
     for (const b of card.blocks) ins.run(decisionId, b.ref);
@@ -2301,6 +2420,8 @@ export class Service {
   /** T4: withdraw the latest generation, state closed. A routing cause enters the closed-card retry set. */
   private invalidate(latest: Row, reason: string, routing = false): void {
     this.store.atomically(() => {
+      const current = this.currentGeneration(String(latest.task_id));
+      if (current?.id !== latest.id || current.resolved_at) return;
       if (!latest.withdrawn_at) this.store.withdrawDecision(latest.id, reason);
       this.patchCard(String(latest.task_id), {
         state: "closed",
@@ -2315,6 +2436,8 @@ export class Service {
   private replaceGeneration(task: Task, ev: { card: Card; thread: string; fp: string }, latest: Row): void {
     let filed: string | null = null;
     this.store.atomically(() => {
+      const current = this.currentGeneration(task.id);
+      if (current?.id !== latest.id || current.resolved_at) return;
       const n = Number(latest.generation) + 1;
       const input = this.genInput(task, ev.card, ev.thread, ev.fp, n, latest.id, { project_root: String(latest.project_root), root_dev: String(latest.root_dev), root_ino: String(latest.root_ino), root_fsid: latest.root_fsid == null ? null : String(latest.root_fsid) });
       const res = this.store.insertReplacement(input, "replace");
@@ -2322,7 +2445,7 @@ export class Service {
         this.invalidate(latest, `replacement refused: ${"reason" in res ? res.reason : "request id in use"}`);
         return;
       }
-      this.snapshotBlocks(input.id, ev.card);
+      this.snapshotCard(input.id, ev.card);
       this.markOpen(task.id);
       filed = input.id;
     });
@@ -2334,11 +2457,13 @@ export class Service {
   private reopenGeneration(task: Task, ev: { card: Card; thread: string; fp: string }, latest: Row): void {
     let filed: string | null = null;
     this.store.atomically(() => {
+      const current = this.currentGeneration(task.id);
+      if (current?.id !== latest.id || current.resolved_at) return;
       const n = Number(latest.generation) + 1;
       const input = this.genInput(task, ev.card, ev.thread, ev.fp, n, null, { project_root: String(latest.project_root), root_dev: String(latest.root_dev), root_ino: String(latest.root_ino), root_fsid: latest.root_fsid == null ? null : String(latest.root_fsid) });
       const res = this.store.insertDecision(input);
       if (!res.inserted) throw new Error(`card generation ${input.id} request id is in use`);
-      this.snapshotBlocks(input.id, ev.card);
+      this.snapshotCard(input.id, ev.card);
       this.markOpen(task.id);
       filed = input.id;
     });
@@ -2516,7 +2641,7 @@ export class Service {
     this.store.atomically(() => {
       const res = this.store.insertDecision(input);
       if (!res.inserted) throw new Error(`card generation ${input.id} request id is in use`);
-      this.snapshotBlocks(input.id, card);
+      this.snapshotCard(input.id, card);
       this.patchCard(task.id, {
         routing_mode: card.pull === "mycroft" ? "pull" : "thread",
         routed_thread: card.pull === "mycroft" ? null : thread,
@@ -2765,6 +2890,7 @@ export class Service {
         this.patchCard(taskId, { state: "closed", display_reason: reason });
         return;
       }
+      if (latest.resolved_at) return;
       if (this.hasPick(taskId)) {
         if (!this.overrideOpen(latest)) {
           this.patchCard(taskId, { state: "ruled", display_reason: reason });

@@ -490,6 +490,7 @@ export class Delegation {
       | undefined;
     if (!d) return refuse(404, "no decision for this card");
     if (d.id !== decisionId) return refuse(409, "this card has moved on since you looked; reload the Archive");
+    if (d.resolved_at) return refuse(409, "this confirmation is already complete");
     const pick = this.store.pick(decisionId);
     if (d.source !== "card" || typeof d.task_id !== "string") return refuse(409, "only a card can be brought back");
     if (!pick && !this.db.prepare("SELECT 1 FROM cards WHERE task_id = ? AND state = 'closed'").get(taskId)) {

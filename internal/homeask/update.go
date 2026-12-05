@@ -287,6 +287,9 @@ func (f *CardFiler) fileOrUpdateCard(ctx context.Context, req CardRequest, super
 		if after.State == "ruled" || after.DecisionState == "ruled" || after.DecisionState == "picked" {
 			return CardResult{}, fmt.Errorf("%w: card %s was updated while a pick was recorded; inspect the card before further edits", ErrAlreadyRuled, s.Task.ID)
 		}
+		if after.State == "closed" {
+			return res, fmt.Errorf("%w: card %s was updated while Home closed it; inspect the card before further edits", ErrOutcomeUnknown, s.Task.ID)
+		}
 		if f.ReadbackTimeout > 0 && res.CardKey == "" {
 			return f.withCardKey(ctx, res)
 		}

@@ -30,7 +30,7 @@ export interface ScriptMove extends ScriptRef {
 }
 
 export type Move =
-  | { kind: "script"; script: ScriptMove }
+  | { kind: "script"; script: ScriptMove; confirm_receipt?: true }
   | { kind: "pr"; url: string; summary?: string; verdict?: PrVerdict; review_url?: string; why?: PrWhy; door?: PrDoor; door_why?: PrDoorWhy; blast?: string }
   | { kind: "read"; url: string }
   | { kind: "context"; need: string };
@@ -107,7 +107,7 @@ export function parseMove(body: string): Move {
   if (v.schema !== SCHEMA) fail(`schema must be ${SCHEMA}`);
   if (typeof v.kind !== "string" || !KINDS.has(v.kind)) return fail("kind must be script, pr, read or context");
   const kind = v.kind as MoveKind;
-  only(v, ["schema", "kind", kind], "home-move/v1");
+  only(v, ["schema", "kind", kind, ...(kind === "script" ? ["confirm_receipt"] : [])], "home-move/v1");
   const m = v[kind];
   if (m === undefined) return fail(`${kind} move needs a "${kind}" member`);
   switch (kind) {
@@ -125,6 +125,12 @@ export function parseMove(body: string): Move {
         const r = o.recover;
         if (isObj(r) && (r.args !== undefined || r.recover !== undefined)) fail("recover takes only path and sha256");
         recover = scriptRef(r, "recover");
+      }
+      if (Object.hasOwn(v, "confirm_receipt")) {
+        if (v.confirm_receipt !== true || args.length || recover || ref.path.length > 501) {
+          fail("confirm_receipt requires true and a reportable script with no args or recovery");
+        }
+        return { kind, script: { ...ref, args, recover }, confirm_receipt: true };
       }
       return { kind, script: { ...ref, args, recover } };
     }

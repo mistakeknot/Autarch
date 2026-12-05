@@ -33,6 +33,7 @@ import { owedAsk } from "./askbody.js";
 import { ServeClient, tokenReader } from "./serve.js";
 import { CardWriter } from "./cardwrites.js";
 import { Queue } from "./queue.js";
+import { receiptLogPath } from "./script-receipts.js";
 import { touchTrigger } from "./trigger.js";
 import { checkRequest, updateInfo } from "./updates.js";
 import { ghViewReal } from "./ghview.js";
@@ -470,6 +471,7 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
         service: parts.svc,
         tasks,
         writer: new CardWriter(parts.svc.store.db, tasks, () => parts!.svc.time()),
+        receiptLog: receiptLogPath(),
         publish: () => {
           parts?.caches.invalidate();
           bb.realtime.publish("home-queue-changed", {});
