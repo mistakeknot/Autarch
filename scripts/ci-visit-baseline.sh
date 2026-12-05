@@ -70,12 +70,14 @@ export GOCACHE="$visit_tools/go-cache" GOPATH="$visit_tools/gopath" TMUX_TMPDIR=
 export MAKEFLAGS=-j4 npm_config_jobs=4 OXLINT_THREADS=4
 unset TMUX TMUX_PANE
 fakeroot_probe=$(mktemp "$visit_home/fakeroot.XXXXXX")
-fakeroot sh -es -- "$fakeroot_probe" <<'EOF' ||
-  missing "pinned fakeroot must simulate UID 0 and chown under the unprivileged runner for the root-launcher fixtures"
+if ! fakeroot sh -es -- "$fakeroot_probe" <<'EOF'
 test "$(id -u)" = 0
 chown 0:0 "$1"
 test "$(stat -c %u:%g "$1")" = 0:0
 EOF
+then
+  missing "pinned fakeroot must simulate UID 0 and chown under the unprivileged runner for the root-launcher fixtures"
+fi
 shellcheck --version || missing "pinned ShellCheck must start"
 "$AUTARCH_REAL_BB" plugin list --help >/dev/null || missing "pinned bb CLI must support offline --help"
 for command in gcc make python3; do
