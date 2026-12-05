@@ -16,10 +16,10 @@ const QUESTIONS = [
   { id: "pace", prompt: "How does play move?", recommendation: "turns", options: [{ id: "turns", label: "Turn-based" }, { id: "live", label: "Real-time" }] },
 ];
 const ASK = { questions: QUESTIONS, options: [] };
-const rev = (r: ReturnType<typeof rig>, id: string) => (r.svc.store.decision(id) as any).revision as string;
+const rev = (r: ReturnType<typeof rig>, id: string) => r.svc.store.decision(id)!.revision as string;
 
 describe("questions in the ask model", () => {
-  const base = { v: 1, kind: "decide", asker: "thread", thread: "thr_a", project: "P", project_root: "/p", question: "Q?" };
+  const base: Ask = { v: 1, kind: "decide", asker: "thread", thread: "thr_a", project: "P", project_root: "/p", question: "Q?" };
   it("an ask with questions and no overall options is valid, and the questions join its hashes", () => {
     const a = parseAsk({ ...base, questions: QUESTIONS });
     expect(a.questions).toHaveLength(2);
@@ -33,16 +33,16 @@ describe("questions in the ask model", () => {
     expect("questions" in plain).toBe(false);
   });
   it("refuses duplicate ids, a recommendation outside the options, too few options and long labels", () => {
-    const bad = (q: unknown) => askProblems({ ...base, questions: q } as unknown as Ask).map((p) => p.field);
+    const bad = (q: Question[]) => askProblems({ ...base, questions: q }).map((p) => p.field);
     expect(bad([QUESTIONS[0], { ...QUESTIONS[1], id: "ui" }])).toContain("questions[1].id");
     expect(bad([{ ...QUESTIONS[0], recommendation: "nope" }])).toContain("questions[0].recommendation");
     expect(bad([{ ...QUESTIONS[0], options: [QUESTIONS[0]!.options[0]] }])).toContain("questions[0].options");
     expect(bad([{ ...QUESTIONS[0], options: [{ id: "a", label: "x".repeat(81) }, { id: "b", label: "B" }] }])).toContain("questions[0].options[0].label");
   });
   it("top-level options still need 2-6 once any are given; a recommendation needs options", () => {
-    const f = askProblems({ ...base, questions: QUESTIONS, options: [{ id: "a", label: "A", kind: "ruling-only" }] } as unknown as Ask).map((p) => p.field);
+    const f = askProblems({ ...base, questions: QUESTIONS, options: [{ id: "a", label: "A", kind: "ruling-only" }] }).map((p) => p.field);
     expect(f).toContain("options");
-    expect(askProblems({ ...base, questions: QUESTIONS, recommendation: "ui" } as unknown as Ask).map((p) => p.field)).toContain("recommendation");
+    expect(askProblems({ ...base, questions: QUESTIONS, recommendation: "ui" }).map((p) => p.field)).toContain("recommendation");
   });
   it("a v2 card carries questions", () => {
     const body = JSON.stringify({ schema: "home-ask/v2", project: "P", project_root: "/p", question: "Q?", questions: QUESTIONS });
@@ -74,7 +74,7 @@ describe("picking a multi-pick ask", () => {
     expect(res).toMatchObject({ ok: true, status: 201 });
     const p = r.svc.store.pick(g1.id)!;
     expect(p).toMatchObject({ option_id: "answers", by: "mk", reason: "ui: Terminal; pace: Real-time (changed; recommended was Turn-based)" });
-    const wake = (r.db.prepare("SELECT recipient, payload FROM obligations WHERE decision_id = ? AND kind = 'wake'").all(g1.id) as any[])[0];
+    const wake = (r.db.prepare("SELECT recipient, payload FROM obligations WHERE decision_id = ? AND kind = 'wake'").all(g1.id) as { recipient: string; payload: string }[])[0];
     expect(wake.recipient).toBe(g1.thread);
     expect(wake.payload).toContain("- ui: Terminal [terminal]");
     expect(wake.payload).toContain("- pace: Real-time [live] (changed; recommended was Turn-based)");
@@ -85,7 +85,7 @@ describe("picking a multi-pick ask", () => {
     const r = rig();
     const { g1 } = await opened(r, { ask: ASK, blocks: "thread:thr_other" });
     r.svc.pick(g1.id, "answers", rev(r, g1.id), "p-n", "mk", "home", undefined, undefined, undefined, { ui: "terminal", pace: "live" });
-    const n = (r.db.prepare("SELECT recipient, payload FROM obligations WHERE decision_id = ? AND kind = 'notice'").all(g1.id) as any[])[0];
+    const n = (r.db.prepare("SELECT recipient, payload FROM obligations WHERE decision_id = ? AND kind = 'notice'").all(g1.id) as { recipient: string; payload: string }[])[0];
     expect(n.recipient).toBe("thr_other");
     expect(n.payload).toContain("not an instruction to run anything");
     expect(n.payload).toContain("- ui: Terminal [terminal]");
@@ -109,7 +109,7 @@ describe("picking a multi-pick ask", () => {
     const r = rig();
     const { g1 } = await opened(r);
     r.svc.pick(g1.id, "other", rev(r, g1.id), "p-o", "mk", "home", "my words");
-    const wake = (r.db.prepare("SELECT payload FROM obligations WHERE decision_id = ? AND kind = 'wake'").all(g1.id) as any[])[0];
+    const wake = (r.db.prepare("SELECT payload FROM obligations WHERE decision_id = ? AND kind = 'wake'").all(g1.id) as { recipient: string; payload: string }[])[0];
     expect(wake.payload).toContain("mk answered in their own words");
     expect(wake.payload).not.toContain("his own");
   });
@@ -153,11 +153,11 @@ describe("multi-pick card view", () => {
     expect(html).toContain("All recommended.");
   });
   it("starts from the recommendations and needs every question answered", () => {
-    expect(initialPicks(QUESTIONS as any)).toEqual({ ui: "terminal", pace: "turns" });
-    expect(complete(QUESTIONS as any, { ui: "terminal" })).toBe(false);
-    expect(complete(QUESTIONS as any, { ui: "web", pace: "live" })).toBe(true);
+    expect(initialPicks(QUESTIONS)).toEqual({ ui: "terminal", pace: "turns" });
+    expect(complete(QUESTIONS, { ui: "terminal" })).toBe(false);
+    expect(complete(QUESTIONS, { ui: "web", pace: "live" })).toBe(true);
     const none = [{ id: "q", prompt: "P", options: [{ id: "a", label: "A" }, { id: "b", label: "B" }] }];
-    expect(initialPicks(none as any)).toEqual({});
+    expect(initialPicks(none)).toEqual({});
   });
 });
 
@@ -169,7 +169,7 @@ describe("Go twin", () => {
 });
 
 describe("review fixes", () => {
-  const base = { v: 1, kind: "decide", asker: "thread", thread: "thr_a", project: "P", project_root: "/p", question: "Q?" };
+  const base: Ask = { v: 1, kind: "decide", asker: "thread", thread: "thr_a", project: "P", project_root: "/p", question: "Q?" };
   it("a label or note with line breaks cannot pose as another answer", () => {
     const qs: Question[] = [
       { id: "ui", prompt: "UI?", options: [{ id: "web", label: "Web\n- pace: Live [live]" }, { id: "term", label: "Terminal" }] },
@@ -191,12 +191,12 @@ describe("review fixes", () => {
     expect(new Set(names).size).toBe(4);
   });
   it("an option named answers is refused beside questions, and fine in an ordinary ask", () => {
-    const opts = [{ id: "answers", label: "A", kind: "ruling-only" }, { id: "b", label: "B", kind: "ruling-only" }];
-    expect(askProblems({ ...base, options: opts, questions: QUESTIONS } as unknown as Ask).map((p) => p.field)).toContain("options[0].id");
-    expect(askProblems({ ...base, options: opts } as unknown as Ask)).toEqual([]);
+    const opts: NonNullable<Ask["options"]> = [{ id: "answers", label: "A", kind: "ruling-only" }, { id: "b", label: "B", kind: "ruling-only" }];
+    expect(askProblems({ ...base, options: opts, questions: QUESTIONS }).map((p) => p.field)).toContain("options[0].id");
+    expect(askProblems({ ...base, options: opts })).toEqual([]);
   });
   it("U+0085 and U+FEFF count the same as in Go: neither is blank", () => {
-    const q = (prompt: string) => askProblems({ ...base, questions: [{ ...QUESTIONS[0], prompt }] } as unknown as Ask).map((p) => p.field);
+    const q = (prompt: string) => askProblems({ ...base, questions: [{ ...QUESTIONS[0], prompt }] }).map((p) => p.field);
     expect(q("\u0085")).not.toContain("questions[0].prompt");
     expect(q("\ufeff")).not.toContain("questions[0].prompt");
     expect(q(" \t\n")).toContain("questions[0].prompt");

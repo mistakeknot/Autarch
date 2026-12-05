@@ -48,7 +48,7 @@ import { DEFAULT_TITLE_PREFIX, VizierMessages, type MessageEvent } from "./vizie
 import { archiveView, type ArchiveQuery } from "./archive.js";
 import { learnSet, learnView, type LearnSet } from "./learn.js";
 import { OPEN_STATUSES, TasksClient, type PluginsLike } from "./tasks.js";
-import { listAllThreads, traceability, type ThreadLike } from "./traceability.js";
+import { listAllThreads, traceability } from "./traceability.js";
 import { cardStateOf } from "./cardstate.js";
 import { createStoreHandle, type Store, type StoreHandle } from "./store.js";
 import { defaultImagesRoot, ImageStore } from "./otherimages.js";
@@ -185,7 +185,7 @@ export function createWakeTargetResolver(
  * until then RPC handlers refuse with "not ready" and the feed injects nothing. Returns the
  * RPC handlers so the caller registers them together with the other contract methods.
  */
-export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, deps: { serve?: ServeClient; sdk?: WakeSdk; vizierSettings?: VizierSettingsSource } = {}) {
+export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, deps: { serve?: Pick<ServeClient, "projects" | "health" | "healthy">; sdk?: WakeSdk; vizierSettings?: VizierSettingsSource } = {}) {
   const updateDir = cfg.updateDir ?? join(homedir(), ".local", "state", "autarch-home-update");
   const updateEnv = (now: string) => ({ now, ...(cfg.updateTimerFile ? { timerFile: cfg.updateTimerFile } : {}) });
   const serve = deps.serve ?? new ServeClient({ addr: cfg.serveAddr, readToken: tokenReader(cfg.serveTokenFile) });
@@ -199,7 +199,7 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
     const rows: ThreadRow[] = [];
     let offset = 0;
     for (let page = 0; page < 2000; page++) {
-      const got = (await bb.sdk.threads.list({ limit: 100, offset, includeHidden: true })) as unknown as ThreadRow[];
+      const got = await bb.sdk.threads.list({ limit: 100, offset, includeHidden: true });
       rows.push(...got.map(toRow));
       offset += got.length; // advance by what came back: a host that caps the page size skips nothing
       if (got.length === 0) {
@@ -211,7 +211,7 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
     throw new Error("thread list did not end");
   };
   const getThreadRow = async (id: string): Promise<ThreadRow | null> => {
-    const t = (await bb.sdk.threads.get({ threadId: id })) as unknown as ThreadRow | null | undefined;
+    const t = await bb.sdk.threads.get({ threadId: id });
     return t ? toRow(t) : null;
   };
   const need = (): Parts => {
@@ -312,7 +312,7 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
           {
             listProjects: () => (tasksRef ? tasksRef.listProjects() : Promise.reject(new Error("tasks unavailable"))),
             listOpenTasks: (projectId) => tasksRef!.listTasks({ projectId, statuses: OPEN_STATUSES }),
-            listThreads: () => listAllThreads(async (a) => (await bb.sdk.threads.list(a)) as unknown as (ThreadLike & { deletedAt?: unknown })[]),
+            listThreads: () => listAllThreads((a) => bb.sdk.threads.list(a)),
             output: async (threadId) => ((await bb.sdk.threads.output({ threadId })) as { output: string | null }).output,
           },
           { since, now: need().svc.time() },
@@ -368,14 +368,14 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
       // Design choice: at most 1000 rows, plus one overflow witness, per proof.
       // A single bounded query has no offset drift. An overflow proves the list
       // incomplete, so it must never be used to select a unique successor.
-      const rows = await bb.sdk.threads.list({ includeHidden: false, limit: 1001 }) as unknown as ReminderThreadRow[];
+      const rows = await bb.sdk.threads.list({ includeHidden: false, limit: 1001 });
       if (rows.length > 1000) {
         const matches = rows.filter(row => row.id === owner && row.visibility !== "hidden");
         // If the owner fell outside the page, look it up by ID. A live owner
         // needs no successor proof, even when the list is incomplete.
-        let original = matches.length === 1 ? matches[0] : undefined;
+        let original: ReminderThreadRow | undefined = matches.length === 1 ? matches[0] : undefined;
         if (matches.length === 0) {
-          try { original = await bb.sdk.threads.get({ threadId: owner }) as ReminderThreadRow | undefined; }
+          try { original = await bb.sdk.threads.get({ threadId: owner }); }
           catch { /* an incomplete list still cannot prove a successor */ }
         }
         if (original?.id === owner && original.visibility !== "hidden" && original.archivedAt === null && original.deletedAt === null) {

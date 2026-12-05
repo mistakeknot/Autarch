@@ -7,7 +7,7 @@ import { Catchup } from "../catchup.js";
 import { Queue } from "../queue.js";
 import { blocksCount, buildQueue, setBinding, sortRows } from "../queueview.js";
 import { Service } from "../service.js";
-import { TasksClient } from "../tasks.js";
+import { TasksClient, type Task } from "../tasks.js";
 import { FakeTasks, type FakeTask } from "./tasks-fake.js";
 import { ask, makeEnv, verifiedDelegation, type Env } from "./service-helpers.js";
 import { pickOf } from "./helpers.js";
@@ -87,9 +87,9 @@ function rig(opts: { projectName?: string; projects?: string[] } = {}) {
     },
     poll: () => q.pollOnce(),
     advance: (ms: number) => void (env.clock.t += ms),
-    gens: (taskId: string) => db.prepare("SELECT * FROM decisions WHERE task_id = ? ORDER BY generation").all(taskId) as any[],
-    cardRow: (taskId: string) => db.prepare("SELECT * FROM cards WHERE task_id = ?").get(taskId) as any,
-    pick: (decisionId: string) => svc.store.recordPick(pickOf(decisionId, { revision: (svc.store.decision(decisionId) as any).revision })),
+    gens: (taskId: string) => db.prepare("SELECT * FROM decisions WHERE task_id = ? ORDER BY generation").all(taskId) as { id: string; generation: number; revision: string; withdrawn_at: string | null; body_json: string; supersedes: string | null; card_fp: string }[],
+    cardRow: (taskId: string) => db.prepare("SELECT * FROM cards WHERE task_id = ?").get(taskId) as Record<string, unknown> & { routing_check_at: string; next_check_at: string },
+    pick: (decisionId: string) => svc.store.recordPick(pickOf(decisionId, { revision: svc.store.decision(decisionId)!.revision as string })),
     pickOld: (decisionId: string, revision: string) => svc.store.recordPick(pickOf(decisionId, { revision })),
   };
   return api;
@@ -163,7 +163,7 @@ describe("T1 first materialization", () => {
         if (failure === "comment read failed") throw new Error("comments unavailable");
         return [];
       };
-      await r.svc.ingestCard(t as any, { comments });
+      await r.svc.ingestCard(t as Task, { comments });
       expect(r.gens(t.id)).toHaveLength(0); // registration alone must not deliver a decision
 
       // Assert the real answer consumed by the Go filer, without any Tasks search.
@@ -202,7 +202,7 @@ describe("T1 first materialization", () => {
     it(`keeps the ${conflict} display-only while serve is down without an undelivered notice`, async () => {
       const r = rig();
       const original = r.card({ key: "serve-down-a", thread: conflict === "registered duplicate" ? "thr_a" : null });
-      if (conflict === "canonical duplicate") r.svc.observeCards([original as any]);
+      if (conflict === "canonical duplicate") r.svc.observeCards([original as Task]);
       else await r.poll();
       let rejected = original;
       if (conflict === "edited key") {
@@ -856,13 +856,13 @@ describe("degraded mode and invariants", () => {
           case 4: r.edit(t, { labelIds: rnd(2) ? [] : [r.label.id] }); break;
           case 5: r.fake.comments = r.fake.comments.filter((c) => c.taskId !== t.id); break;
           case 6: if (!r.fake.comments.some((c) => c.taskId === t.id)) r.fake.addComment(t.id, { threadId: "thr_a", createdAt: comment.createdAt }); break;
-          case 7: if (rnd(4) === 0 && r.gens(t.id).length) { const g = r.svc.currentGeneration(t.id) as any; if (!g.withdrawn_at) r.pickOld(g.id, g.revision); } break;
+          case 7: if (rnd(4) === 0 && r.gens(t.id).length) { const g = r.svc.currentGeneration(t.id)!; if (!g.withdrawn_at) r.pickOld(g.id, g.revision); } break;
         }
         r.advance(31_000);
         await r.poll();
         const gens = r.gens(t.id).map((g) => g.generation as number);
         expect(gens).toEqual(gens.map((_, i) => i + 1));
-        if (gens.length) expect((r.svc.currentGeneration(t.id) as any).generation).toBe(Math.max(...gens));
+        if (gens.length) expect((r.svc.currentGeneration(t.id)!).generation).toBe(Math.max(...gens));
         const live = r.gens(t.id).filter((g) => !g.withdrawn_at && !r.db.prepare("SELECT 1 FROM decisions WHERE supersedes = ?").get(g.id) && !r.db.prepare("SELECT 1 FROM picks WHERE decision_id = ?").get(g.id));
         expect(live.length).toBeLessThanOrEqual(1);
       }

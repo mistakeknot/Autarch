@@ -11,7 +11,7 @@ function desc(body=example) { return 'Which variant?\n\nRequest: fixture sha256:
 describe("cujgel/v1 card metadata parity",()=>{
   it("reads the vendored example as metadata, never prose",()=>{
     const card=parseCard(desc());
-    expect((card as any).cujgel).toEqual(JSON.parse(example));
+    expect(card.cujgel).toEqual(JSON.parse(example));
     expect(card.question).toBe("Which variant?");
   });
   for(const tc of negatives) it(`refuses ${tc.name}`,()=>expect(()=>parseCard(desc(tc.body))).toThrow());
@@ -35,7 +35,7 @@ describe("cujgel/v1 card metadata parity",()=>{
   it("accepts uppercase IDs and four variants",()=>{
     const m=JSON.parse(example);m.comparison_id=m.question_id="Upper_ID";
     m.variants.push({variant_id:"Variant_C",option_id:"option-a"},{variant_id:"Variant_D",option_id:"option-b"});
-    expect((parseCard(desc(JSON.stringify(m))) as any).cujgel).toEqual(m);
+    expect(parseCard(desc(JSON.stringify(m))).cujgel).toEqual(m);
   });
   it("fingerprints link-only edits without changing unlinked fingerprints",()=>{
     const card=parseCard(desc());const data={title:"Compare",card,thread:"thr_fixture",tasksProject:"fixture"};
@@ -46,7 +46,7 @@ describe("cujgel/v1 card metadata parity",()=>{
   it("keeps exact integral revision bytes in the canonical snapshot and fingerprint",()=>{
     const parse=(revision:string)=>parseCard(desc(example.replace('"revision": 1',`"revision": ${revision}`)));
     const first=parse("9007199254740993"),next=parse("9007199254740992");
-    expect((first as any).cujgel_json).toContain('"revision":9007199254740993');
+    expect(first.cujgel_json).toContain('"revision":9007199254740993');
     const fp=(card:ReturnType<typeof parseCard>)=>cardFingerprint({title:"Compare",card,thread:"thr_fixture",tasksProject:"fixture"});
     expect(fp(first)).not.toBe(fp(next));
     expect(fp(parse("1.0"))).toBe(fp(parse("1e0")));

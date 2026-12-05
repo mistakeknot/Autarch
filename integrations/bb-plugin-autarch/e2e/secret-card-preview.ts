@@ -48,7 +48,7 @@ try {
     const page = await browser.newPage({ viewport: { width: viewport.width, height: viewport.height } });
     await page.route("**/*", route => route.abort());
     await page.setContent(`<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style></head><body><div id="root"></div></body></html>`);
-    await page.evaluate(s => { (window as unknown as { fakeState: string }).fakeState=s; }, state);
+    await page.evaluate(s => { Object.assign(window, { fakeState: s }); }, state);
     await page.addScriptTag({ content: bundled.outputFiles[0]!.text });
     await page.locator(`[data-secret-state="${state === "expired" ? "expired" : "waiting"}"]`).waitFor();
     if (state === "revealed") {

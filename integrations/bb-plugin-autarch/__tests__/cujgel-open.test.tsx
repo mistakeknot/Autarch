@@ -16,13 +16,13 @@ describe("card option targets",()=>{
       expect(links.cardKeyFrom(path)).toBe(key);
   });
   it("exports a validated helper next to cardHref",()=>{
-    const href=(links as any).cardOptionHref;
+    const href=links.cardOptionHref;
     expect(typeof href).toBe("function");
     expect(href("FAKE-1","first")).toBe("/plugins/autarch/home/FAKE-1/option/first");
     for(const bad of ["First","first\n","../first","a".repeat(33),""]) expect(()=>href("FAKE-1",bad)).toThrow();
   });
   it("opens the card even if the requested option has invalid syntax",()=>{
-    const parse=(links as any).cardOpenTargetFrom;
+    const parse=links.cardOpenTargetFrom;
     expect(typeof parse).toBe("function");
     expect(parse("FAKE-1")).toEqual({key:"FAKE-1"});
     expect(parse("/fake-1/option/first/")).toEqual({key:"FAKE-1",option:"first"});
@@ -33,16 +33,17 @@ describe("card option targets",()=>{
     expect(parse("../option/first")).toBeNull();
   });
   it("does not normalize an encoded slash into a valid option id",()=>{
-    const parse=(links as any).cardOpenTargetFrom,choose=(links as any).cardOptionSelection;
+    const parse=links.cardOpenTargetFrom,choose=links.cardOptionSelection;
     expect(typeof parse).toBe("function");expect(typeof choose).toBe("function");
     const target=parse("FAKE-1/option/first%2F");expect(target?.key).toBe("FAKE-1");
-    expect(choose(target.option,fakeAsk).option).toBeNull();
+    expect(choose(target?.option,fakeAsk).option).toBeNull();
   });
   it("preselects only an ordinary option of an open card",()=>{
-    const choose=(links as any).cardOptionSelection;
+    const choose=links.cardOptionSelection;
     expect(typeof choose).toBe("function");
     expect(choose("first",fakeAsk)).toEqual({option:"first",notice:null});
-    for(const [option,card] of [["unknown",fakeAsk],["first\n",fakeAsk],["first",null],["first",{...fakeAsk,held:{reason:"fixture",by:"fixture",at:"fixture"}}],["first",{...fakeAsk,unreadable:true}],["first",{...fakeAsk,ask:{...fakeAsk.ask,options:[{...fakeAsk.ask.options[0],approval:{kind:"merge"}}]}}],["first",{...fakeAsk,ask:{...fakeAsk.ask,options:[{...fakeAsk.ask.options[0],on_pick:{}}]}}]] as const) {
+    const cases: [string, OwedAsk | null][] = [["unknown",fakeAsk],["first\n",fakeAsk],["first",null],["first",{...fakeAsk,held:{reason:"fixture",by:"fixture",at:"fixture"}}],["first",{...fakeAsk,unreadable:true}],["first",{...fakeAsk,ask:{...fakeAsk.ask,options:[{...fakeAsk.ask.options[0],approval:undefined}]}}],["first",{...fakeAsk,ask:{...fakeAsk.ask,options:[{...fakeAsk.ask.options[0],on_pick:undefined}]}}]];
+    for(const [option,card] of cases) {
       const result=choose(option,card);expect(result.option).toBeNull();expect(result.notice).toBeTruthy();
     }
   });
@@ -68,14 +69,14 @@ describe("Cujgel open adapter",()=>{
     expect(html).not.toContain("/journeys/");expect(html).toContain('data-option="first"');expect(pick).not.toHaveBeenCalled();
   });
   it("renders an injected available target as a plain link",()=>{
-    const Open=(asksUI as any).CujgelOpen;expect(typeof Open).toBe("function");
+    const Open=asksUI.CujgelOpen;expect(typeof Open).toBe("function");
     const html=renderToStaticMarkup(<Open link={metadata} pluginId="fixture-plugin" />);
     expect(html).toContain('href="/plugins/fixture-plugin/journeys/proj_fixture/Comparison_fixture"');
     expect(html).toContain("Open comparison in Cujgel");expect(html).not.toContain("<button");
   });
   it("carries the generation snapshot from a queue row to its card metadata",()=>{
-    const row={id:"fixture",decision_id:"fixture-decision",task_id:"fixture-task",card_key:"FAKE-1",binding_state:"confirmed",project:"fixture",title:"Compare",refs:[],blocks_count:0,created_at:"2030-01-01",thread:"thr_fixture",pinned:false,ask:fakeAsk.ask,revision:"fixture",mentions:0,display_reason:null,display_only:false,overrides_generation:null,changed_after_ruling:false,root:{state:"verified",reason:null},cujgel:metadata};
-    const html=renderToStaticMarkup(<BlocksRow row={row as any} nowMs={Date.parse("2030-01-01")} onPick={()=>{}} onOpen={()=>{}} />);
+    const row: Parameters<typeof BlocksRow>[0]["row"]={id:"fixture",decision_id:"fixture-decision",task_id:"fixture-task",card_key:"FAKE-1",tasks_project_id:"fixture",held:null,binding_state:"confirmed",project:"fixture",title:"Compare",refs:[],blocks_count:0,created_at:"2030-01-01",thread:"thr_fixture",pinned:false,ask:fakeAsk.ask,revision:"fixture",mentions:0,display_reason:null,display_only:false,overrides_generation:null,changed_after_ruling:false,root:{state:"verified",reason:null},cujgel:metadata};
+    const html=renderToStaticMarkup(<BlocksRow row={row} nowMs={Date.parse("2030-01-01")} onPick={()=>{}} onOpen={()=>{}} />);
     expect(html).toContain("Cujgel is not available yet; answer here.");
   });
   it("leaves an unlinked card's rendered bytes unchanged",()=>{

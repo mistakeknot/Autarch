@@ -563,7 +563,7 @@ export function expiryText(expiresAt: string, nowMs: number): string {
 }
 
 /** Without `onRevoke` the list is read-only: no Revoke button is drawn, so none can do nothing. */
-export function ApprovalsList({ approvals, onRevoke, nowMs = Date.now(), bare = false }: { approvals: ApprovalRecord[]; onRevoke?: (approvalId: string) => void; nowMs?: number; /** Leave out the heading, for a caller that draws its own (the phone's More waiting row). */ bare?: boolean }) {
+export function ApprovalsList({ approvals, onRevoke, nowMs, bare = false }: { approvals: ApprovalRecord[]; onRevoke?: (approvalId: string) => void; nowMs: number; /** Leave out the heading, for a caller that draws its own (the phone's More waiting row). */ bare?: boolean }) {
   return (
     <section data-section="approvals">
       {bare ? null : <h2 className="mb-2 text-xs font-semibold uppercase text-muted-foreground">Recorded approvals</h2>}
@@ -673,7 +673,7 @@ export function AsksPanel({ part, data, onPick, onOpen, onRevoke, onDismiss, onN
                   <span className="min-w-0 truncate">{o.subject}</span>
                 </span>
                 <span className="block text-xs [overflow-wrap:anywhere]" data-hold-reason>{`On hold: ${o.held!.reason}`}</span>
-                <HoldEndLine held={o.held!} />
+                <HoldEndLine held={o.held!} nowMs={nowMs} />
                 {o.cujgel ? <CujgelOpen link={o.cujgel} /> : null}
               </li>
             ))}

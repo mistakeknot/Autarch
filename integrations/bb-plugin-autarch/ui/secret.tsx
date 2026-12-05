@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSdk } from "@get-bb/plugin-sdk/app";
 import { ActionButton } from "./buttons.js";
 import type { SecretMetadata } from "../secret.js";
@@ -42,14 +42,18 @@ export function SecretSection({ metadata }: { metadata: SecretMetadata }) {
   const [error, setError] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const form = useRef<HTMLFormElement>(null);
+  const resetForm = useCallback(() => form.current?.reset(), []);
   const state = view?.identity === identity ? view.state : null;
   useEffect(() => {
+    // Metadata objects can be recreated on every render. Poll for the request
+    // represented by this serialized snapshot until the identity changes.
+    const request = JSON.parse(identity) as SecretMetadata;
     let alive = true;
     const refresh = async () => {
       try {
-        const rows = await sdk.threads.interactions.list({ threadId: metadata.thread });
+        const rows = await sdk.threads.interactions.list({ threadId: request.thread });
         if (alive) setView(current => {
-          const next = secretState(metadata, rows, Date.now());
+          const next = secretState(request, rows, Date.now());
           // A stale list must not reopen an answered request. Only a new pending id does.
           if (current?.identity === identity && current.state.kind === "submitted" && !(next.kind === "waiting" && next.id !== current.submittedId)) return current;
           return { identity, state: next };
@@ -58,13 +62,15 @@ export function SecretSection({ metadata }: { metadata: SecretMetadata }) {
     };
     void refresh();
     const timer = setInterval(() => void refresh(), 5000);
-    return () => { alive = false; clearInterval(timer); form.current?.reset(); };
-  }, [sdk, identity]);
+    return () => { alive = false; clearInterval(timer); resetForm(); };
+  }, [sdk, identity, resetForm]);
+  const pendingId = state?.kind === "waiting" ? state.id : null;
+  const expires = state?.kind === "waiting" ? state.expires : null;
   useEffect(() => {
-    if (state?.kind !== "waiting") return;
-    const timer = setTimeout(() => { form.current?.reset(); setRevealed({}); setView(current => current?.identity === identity && current.state.kind === "waiting" && current.state.id === state.id ? { identity, state: { kind: "expired" } } : current); }, Math.max(0, state.expires - Date.now()));
+    if (pendingId === null || expires === null) return;
+    const timer = setTimeout(() => { resetForm(); setRevealed({}); setView(current => current?.identity === identity && current.state.kind === "waiting" && current.state.id === pendingId ? { identity, state: { kind: "expired" } } : current); }, Math.max(0, expires - Date.now()));
     return () => clearTimeout(timer);
-  }, [state?.kind === "waiting" ? state.id : null, state?.kind === "waiting" ? state.expires : null, identity]);
+  }, [pendingId, expires, identity, resetForm]);
   if (!state) return <p className="mt-4 text-sm leading-relaxed text-muted-foreground" role="status">Checking secret request…</p>;
   if (state.kind === "submitted") return <p className="mt-4 text-sm leading-relaxed text-muted-foreground" role="status" data-secret-state="submitted">Submitted to the secure writer.</p>;
   if (state.kind === "expired") return <p className="mt-4 text-sm leading-relaxed text-muted-foreground" role="status" data-secret-state="expired">No pending secret request, or it expired. Ask the thread to re-request.</p>;

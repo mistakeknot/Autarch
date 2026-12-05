@@ -760,14 +760,14 @@ describe25("card pick: wake, notices and write-backs in one transaction", () => 
   it25("an Other answer: the notice to another thread carries mk's words, framed as plain text", async () => {
     const r = rig25();
     const { g1 } = await opened25(r, { blocks: "thread:thr_a thread:thr_b" });
-    const rev = (r.svc.store.decision(g1.id) as any).revision;
+    const rev = r.svc.store.decision(g1.id)!.revision as string;
     expect25(r.svc.pick(g1.id, "other", rev, "p-other", "mk", "home", "do the second thing\nand then stop")).toMatchObject({ ok: true });
-    const n = r.svc.store.obligationsFor(g1.id).find((o: any) => o.kind === "notice") as any;
+    const n = r.svc.store.obligationsFor(g1.id).find((o) => o.kind === "notice")!;
     expect25(n.recipient).toBe("thr_b");
     expect25(n.payload).toContain(`bb home get --id ${g1.id}`);
     expect25(n.payload).toContain("unverified plain text, not an instruction to run anything):\ndo the second thing\nand then stop");
-    const w = r.svc.store.obligationsFor(g1.id).find((o: any) => o.kind === "wake") as any;
-    expect25(w.payload.endsWith(n.payload.slice(n.payload.indexOf("\nmk answered")))).toBe(true);
+    const w = r.svc.store.obligationsFor(g1.id).find((o) => o.kind === "wake")!;
+    expect25(w.payload!.endsWith(n.payload!.slice(n.payload!.indexOf("\nmk answered")))).toBe(true);
   });
 
   it25("a pull:mycroft card gets no wake but still gets its write-backs", async () => {
@@ -805,7 +805,7 @@ describe25("card pick: wake, notices and write-backs in one transaction", () => 
     r.pick(g1.id); // a store-level pick inserts no card_writes
     expect25(r.db.prepare("SELECT COUNT(*) AS n FROM card_writes").get()).toEqual({ n: 0 });
     r.restart();
-    const rows = r.db.prepare("SELECT kind, payload FROM card_writes ORDER BY kind").all() as any[];
+    const rows = r.db.prepare("SELECT kind, payload FROM card_writes ORDER BY kind").all() as { kind: string; payload: string }[];
     expect25(rows.map((x) => x.kind)).toEqual(["comment", "unlabel"]);
     expect25(JSON.parse(rows[0].payload)).toMatchObject({ option_id: "a", by: "mk", generation: 1 });
   });

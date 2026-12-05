@@ -15,13 +15,13 @@ const pick=vi.fn((...args:unknown[])=>rpc("pick",args));
 const note=vi.fn((...args:unknown[])=>rpc("note",args));
 const view=vi.fn((...args:unknown[])=>{void rpc("setViewing",args);});
 const submit=vi.fn();
-beforeEach(()=>{vi.clearAllMocks();(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;host=document.createElement("div");document.body.append(host);host.addEventListener("submit",submit);root=createRoot(host);});
+beforeEach(()=>{vi.clearAllMocks();vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);host=document.createElement("div");document.body.append(host);host.addEventListener("submit",submit);root=createRoot(host);});
 afterEach(async()=>{await act(async()=>root.unmount());host.remove();setTimingSink(null);vi.unstubAllGlobals();vi.restoreAllMocks();});
 async function mount(option="first",card:OwedAsk|null=ask) {
-  const choose=(links as any).cardOptionSelection;
+  const choose=links.cardOptionSelection;
   const result=choose?choose(option,card):{option:null,notice:null};
-  const Notice=(links as any).CardOptionNotice;
-  await act(async()=>root.render(<>{Notice?createElement(Notice,{notice:result.notice}):null}<AsksPanel {...({preselect:{key:"FAKE-1",option}} as any)} data={data(card)} onPick={pick} onNote={note} onOpen={()=>{}} onView={view} /></>));
+  const Notice=links.CardOptionNotice;
+  await act(async()=>root.render(<>{Notice?createElement(Notice,{notice:result.notice}):null}<AsksPanel preselect={{key:"FAKE-1",option}} data={data(card)} onPick={pick} onNote={note} onOpen={()=>{}} onView={view} /></>));
 }
 it("preselects without a pick, RPC write, submit or confirmation; mk's click answers",async()=>{
   await mount();

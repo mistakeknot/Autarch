@@ -235,20 +235,20 @@ function useHomeData() {
 
 /** Posting a note on a card. A note id is stable per (target, text) until it is accepted, so a retry cannot post the comment twice. */
 function useNote(rpc: ReturnType<typeof useRpc<typeof rpcContract>>, onChanged: () => void) {
-  const noteIds = useMemo(() => new Map<string, string>(), []);
+  const noteIds = useRef(new Map<string, string>());
   return useCallback(
     async (target: { task_id: string } | { decision_id: string }, text: string, images?: OtherImage[]) => {
       const key = `${JSON.stringify(target)}|${text}|${imagesSig(images)}`;
-      const note_id = noteIds.get(key) ?? crypto.randomUUID().slice(0, 32);
-      noteIds.set(key, note_id);
+      const note_id = noteIds.current.get(key) ?? crypto.randomUUID().slice(0, 32);
+      noteIds.current.set(key, note_id);
       const r = await rpcOutcome(rpc.call("note", { ...target, text, note_id, ...(images && images.length > 0 ? { images } : {}) }));
       if (r.ok) {
-        noteIds.delete(key);
+        noteIds.current.delete(key);
         onChanged();
       }
       return r;
     },
-    [rpc, noteIds, onChanged],
+    [rpc, onChanged],
   );
 }
 

@@ -19,11 +19,12 @@ export async function loadV6() {
     const actual = createHash('sha256').update(readFileSync(path)).digest('hex');
     if (actual !== expected) throw new Error(`V6 fixture digest mismatch: ${fileURLToPath(path)}`);
   }
-  const [store, wakes, model, migrations] = await Promise.all([
+  const [store, wakes, model, migrations, service] = await Promise.all([
     import('./fixtures/v6-reader/store.js'),
     import('./fixtures/v6-reader/wakes.js'),
     import('./fixtures/v6-reader/model.js'),
     import('./fixtures/v6-reader/migrations.js'),
+    import('./fixtures/v6-reader/service.js'),
   ]);
-  return { Store: store.Store, WakeLoop: wakes.WakeLoop, parseExistingAsk: model.parseExistingAsk, ...migrations };
+  return { Store: store.Store, Service: service.Service, WakeLoop: wakes.WakeLoop, parseExistingAsk: model.parseExistingAsk, ...migrations };
 }

@@ -77,12 +77,16 @@ export function ArchivePanel({ api }: { api: ArchiveApi }) {
   const [ready, setReady] = useState(false);
   const gen = useRef(0);
   const [err, setErr] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    gen.current += 1;
+  const [request, setRequest] = useState({ api, q });
+  if (request.api !== api || request.q !== q) {
+    setRequest({ api, q });
     setReady(false);
     setPage((o) => ({ ...o, rows: [], total: 0 }));
     setMore(false);
+  }
+  useEffect(() => {
+    let live = true;
+    gen.current += 1;
     api.load(q, 0, PAGE).then(
       (p) => { if (live) { setPage(p); setErr(null); setReady(true); } },
       (e) => { if (live) setErr(e instanceof Error ? e.message : String(e)); },

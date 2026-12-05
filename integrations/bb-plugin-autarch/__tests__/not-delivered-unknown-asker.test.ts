@@ -30,7 +30,7 @@ function threadRig(threads: ThreadRow[], vizier: string | null = "thr_viz") {
   return { r, state };
 }
 
-const noticesFor = (r: Rig, taskId: string) => r.db.prepare("SELECT * FROM obligations WHERE kind = 'notice' AND op LIKE ?").all(`undelivered:${taskId}%`) as any[];
+const noticesFor = (r: Rig, taskId: string) => r.db.prepare("SELECT * FROM obligations WHERE kind = 'notice' AND op LIKE ?").all(`undelivered:${taskId}%`) as { recipient: string; payload: string; state: string; op: string; voided_at: string | null }[];
 
 /** A card with no asking thread, polled twice so the second failed try has happened. */
 async function unknownAsker(r: Rig, over: Parameters<Rig["card"]>[0] = {}) {

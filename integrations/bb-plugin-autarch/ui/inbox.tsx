@@ -81,7 +81,7 @@ function Row({ r, onOpen, sending = false }: { r: InboxRow; onOpen: () => void; 
 }
 
 /** The On hold row (read-only): closed by default with the count; opened, each held card with its title and the reason it is held. Holds are the vizier's to set and release, so nothing here acts on one. */
-function HoldRow({ rows, open, onToggle }: { rows: InboxRow[]; open: boolean; onToggle: () => void }) {
+function HoldRow({ rows, nowMs, open, onToggle }: { rows: InboxRow[]; nowMs: number; open: boolean; onToggle: () => void }) {
   return (
     <section className="border-b border-border" data-inbox-hold>
       <button type="button" className="flex min-h-11 w-full items-center justify-between gap-2 px-4 py-2 text-left text-sm text-muted-foreground" aria-expanded={open} aria-controls="inbox-hold-list" onClick={onToggle} data-inbox-hold-toggle>
@@ -98,7 +98,7 @@ function HoldRow({ rows, open, onToggle }: { rows: InboxRow[]; open: boolean; on
               </span>
               <span className="mt-1 block text-sm font-medium [overflow-wrap:anywhere]">{r.title}</span>
               <span className="mt-1 block text-xs [overflow-wrap:anywhere]" data-hold-reason>{`On hold: ${r.ask?.held?.reason ?? ""}`}</span>
-              {r.ask?.held ? <HoldEndLine held={r.ask.held} className="mt-0.5 block text-xs [overflow-wrap:anywhere]" /> : null}
+              {r.ask?.held ? <HoldEndLine held={r.ask.held} nowMs={nowMs} className="mt-0.5 block text-xs [overflow-wrap:anywhere]" /> : null}
             </li>
           ))}
         </ul>
@@ -203,10 +203,11 @@ export function MobileInbox({ asks, waiting, onPick, onOpen, onNote, onLater, si
   // A card that left the list it was opened from (picked, set aside on the card itself, or moved by another surface) opens its
   // neighbour instead of showing a stale one. `painted` is the last list that still held the open card.
   useEffect(() => {
-    if (open === null || keys.includes(open)) return;
-    if (painted.current.includes(open)) setOpen(neighborAfterRemoval(painted.current, open, keys));
+    const visibleKeys = list.map((row) => row.key);
+    if (open === null || visibleKeys.includes(open)) return;
+    if (painted.current.includes(open)) setOpen(neighborAfterRemoval(painted.current, open, visibleKeys));
     else if (current === null) setOpen(null);
-  }, [open, current, list]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, current, list]);
   useEffect(() => { if (open !== null && keys.includes(open)) painted.current = keys; });
   // The sticky bar's answer resolves after a round trip: choose from the latest list that held the card, and only if the card is
   // still the one on screen (a refresh may already have moved on).
@@ -249,8 +250,8 @@ export function MobileInbox({ asks, waiting, onPick, onOpen, onNote, onLater, si
             ) : (
               <ul className="m-0 p-0">{list.map((r) => <Row key={r.key} r={r} sending={r.ask?.id === hold.heldId} onOpen={() => setOpen(r.key)} />)}</ul>
             )}
-            {tab === "waiting" && rows.held.length > 0 ? <HoldRow rows={rows.held} open={holdOpen} onToggle={() => setHoldOpen((v) => !v)} /> : null}
-            {tab === "waiting" && more.total > 0 ? <MoreWaitingRow groups={more.groups} total={more.total} open={moreOpen} onToggle={() => setMoreOpen((v) => !v)} /> : null}
+            {tab === "waiting" && rows.held.length > 0 ? <HoldRow rows={rows.held} nowMs={now} open={holdOpen} onToggle={() => setHoldOpen((v) => !v)} /> : null}
+            {tab === "waiting" && more.total > 0 ? <MoreWaitingRow groups={more.groups} total={more.total} nowMs={now} open={moreOpen} onToggle={() => setMoreOpen((v) => !v)} /> : null}
           </>
         )}
       </div>

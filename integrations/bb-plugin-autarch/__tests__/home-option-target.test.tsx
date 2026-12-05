@@ -6,6 +6,7 @@ import type { AsksData, OwedAsk } from "../ui/asks.js";
 
 const sdk=vi.hoisted(()=>({
   rpc:{call:vi.fn()},
+  home: null as ComponentType<{subPath?:string; experimental_activationId?:number}> | null,
   nav:{
     toPluginPanel:vi.fn(),toThread:vi.fn(),openThreadPanel:vi.fn(),
     experimental_supportsThreadSplitFraction: true as true | undefined,
@@ -18,9 +19,8 @@ const sdk=vi.hoisted(()=>({
 }));
 vi.mock("@get-bb/plugin-sdk/app",()=>({
   definePluginApp:(setup:(app:unknown)=>void)=>{
-    const registered:{home?:unknown}={};
-    setup({slots:{navPanel:(slot:{component:unknown})=>{registered.home=slot.component;},threadPanelAction:()=>{}}});
-    return registered;
+    setup({slots:{navPanel:(slot:{component:typeof sdk.home})=>{sdk.home=slot.component;},threadPanelAction:()=>{}}});
+    return {};
   },
   useRpc:()=>sdk.rpc,
   useBbNavigate:()=>sdk.nav,
@@ -31,10 +31,11 @@ vi.mock("@get-bb/plugin-sdk/app",()=>({
   ThreadChat:()=>null,
   experimental_Icon:()=>null,
 }));
-import plugin from "../app.js";
+import "../app.js";
 import { clickStarted } from "../ui/clicktiming.js";
 
-const HomePage=(plugin as unknown as {home:ComponentType<{subPath?:string; experimental_activationId?:number}>}).home;
+const HomePage = sdk.home;
+if (!HomePage) throw new Error("Citadel nav panel was not registered");
 const first:OwedAsk={id:"fixture-first",key:"FAKE-1",project:"fixture",thread:"thr_fixture",subject:"First comparison",asker:"thread",filed_at:"2030-01-01T00:00:00Z",revision:"fixture-revision",ask:{question:"Which variant?",options:[{id:"first",label:"First variant",kind:"ruling-only"},{id:"second",label:"Second variant",kind:"ruling-only"}]}};
 const second:OwedAsk={...first,id:"fixture-second",key:"FAKE-2",subject:"Second comparison"};
 let root:Root,host:HTMLDivElement;
@@ -48,7 +49,7 @@ beforeEach(()=>{
   sdk.layout = null;
   sdk.canSplit = true;
   sdk.nav.experimental_supportsThreadSplitFraction = true;
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("requestAnimationFrame",(cb:FrameRequestCallback)=>{cb(0);return 1;});
   Object.defineProperty(HTMLElement.prototype,"scrollIntoView",{value:vi.fn(),configurable:true});
   const asks:AsksData={owed:[first,second],runbook:[],lane:[],asks:[],undeliverable:[],failures:[],uncertain:[],delegation:{settings:{},suspended:false},machineOwners:{}};
@@ -73,7 +74,7 @@ beforeEach(()=>{
 afterEach(async()=>{
   await act(async()=>root.unmount());host.remove();vi.restoreAllMocks();vi.unstubAllGlobals();
   if(originalScroll)Object.defineProperty(HTMLElement.prototype,"scrollIntoView",originalScroll);
-  else delete (HTMLElement.prototype as any).scrollIntoView;
+  else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
 });
 const calls=(method:string)=>sdk.rpc.call.mock.calls.filter(([name])=>name===method);
 

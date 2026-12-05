@@ -10,10 +10,9 @@ import { createStoreHandle } from "../store.js";
 import { ReminderConsumer, reminderActionId, pacificDate, registerReminderService } from "../followthrough-reminder.js";
 import { FakeSdk } from "./wakes-helpers.js";
 import { decision, pickOf } from "./helpers.js";
-import type { ServeClient } from "../serve.js";
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => { vi.useRealTimers(); for (const fn of cleanup.splice(0).reverse()) await fn(); });
-const serve = { projects: async () => [], healthy: async () => true } as unknown as ServeClient;
+const serve = { projects: async () => [], health: async () => ({}), healthy: async () => true };
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "reminder-wire-fixture-")); cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "plugins/autarch"), { recursive: true, mode: 0o755 });

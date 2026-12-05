@@ -338,7 +338,10 @@ function parseAskValue(input: unknown, requireStopped: boolean, cardSource = fal
       if (Object.hasOwn(p, "expected_outcome")) opt.expected_outcome = parseExpectedOutcome(p.expected_outcome);
       if (Object.hasOwn(p, "on_pick")) {
         if (o.kind !== "decide" || o.asker !== "thread" || o.questions) fail("on_pick requires a thread card decision");
-        opt.on_pick = parseOnPick(p.on_pick, p as unknown as AskOption, { source: "card" });
+        const option: AskOption = { label: str(p, "label"), kind: str(p, "kind") as OptionKind, instruction: str(p, "instruction") };
+        // An explicit approval key, even with a null value, excludes on_pick.
+        if (Object.hasOwn(p, "approval")) option.approval = undefined;
+        opt.on_pick = parseOnPick(p.on_pick, option, { source: "card" });
       }
       return opt;
     });
@@ -694,7 +697,7 @@ function write(v: Node, exact = false): string {
 
 /** Complete validated declaration: sorted keys, exact decoded strings, no pruning. */
 export function canonicalOnPick(value: NonNullable<AskOption["on_pick"]>): string {
-  return write(value as unknown as Node, true);
+  return write(value, true);
 }
 
 function canon(v: Node): string {

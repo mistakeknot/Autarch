@@ -57,7 +57,7 @@ describe("phone More waiting", () => {
     expect(moreWaiting(base()).total).toBe(0);
     const long = nd(1, { subject: "S".repeat(300), reason: "r".repeat(600) });
     const g = moreWaiting(base({ notDelivered: [long] }));
-    const html = renderToStaticMarkup(<MoreWaitingRow groups={g.groups} total={g.total} open onToggle={() => {}} />);
+    const html = renderToStaticMarkup(<MoreWaitingRow groups={g.groups} total={g.total} nowMs={0} open onToggle={() => {}} />);
     expect(html).toContain("Not delivered yet: " + "S".repeat(300));
     expect(html).toContain("r".repeat(600));
     expect(html).toContain("[overflow-wrap:anywhere]");
