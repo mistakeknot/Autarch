@@ -2,40 +2,64 @@ package main
 
 import (
 	"regexp"
+	"strings"
+	"unicode"
 
 	"github.com/mistakeknot/autarch/internal/homeask"
 )
 
-// Strip hosted URLs before looking for filenames so paths in their queries
-// and fragments are treated as part of the URL. A file:/// path is local.
-var hostedPictureURL = regexp.MustCompile("(?i)(?:^|[\\s\\pZ(<\\[=\"'`])(?:https?://|//)[^/\\s<>\"'`][^\\s<>\"'`]*")
+// Strip hosted URLs before looking for filenames, including paths in their
+// queries and fragments. A balanced pair of parentheses can be part of the
+// URL, but a Markdown link's closing delimiter ends the match.
+var pictureURL = regexp.MustCompile("(?i)(?:^|[\\s\\pZ(<\\[=<>\"'`*_:,;!?|])(?:[a-z][a-z0-9+.-]*:)?//[^/\\s\\pZ()<>\"'`|](?:[^\\s\\pZ()<>\"'`|]|\\([^\\s\\pZ()<>\"'`|]*\\))*")
 
-const pictureBoundary = "(?:$|[\\s\\pZ)\\]}>\"'`,;:!?])"
+const pictureBoundary = "(?:$|[\\s\\pZ)\\]}>\"'`,;:!?*|#])"
 
-var localPicturePath = regexp.MustCompile(`(?i)[\pL\pN_~/\\-]\.(?:png|jpe?g|gif|webp)\.?` + pictureBoundary)
+var localPicturePath = regexp.MustCompile(`(?i)[\pL\pN_~/\\+)-]\.(?:png|jpe?g|gif|webp)\.?_{0,3}` + pictureBoundary)
 
 // The evidence preparer has already validated imports and normalized them to
 // references. URL evidence can supply context but does not embed a picture.
-func mentionsUnattachedPicture(ask, move map[string]any) bool {
+func mentionsUnattachedPicture(title string, ask, move map[string]any) bool {
 	evidence, _ := ask["evidence"].(homeask.EvidenceList)
 	for _, item := range evidence {
 		if item.Image != nil || (item.Before != nil && item.Before.Image != nil) || (item.After != nil && item.After.Image != nil) {
 			return false
 		}
 	}
-	for _, field := range []string{"subject", "question", "stopped"} {
-		if textMentionsPicture(ask[field]) {
-			return true
-		}
+
+	machine, _ := ask["machine"].(map[string]any)
+	if textMentionsPicture(title) || pictureInFields(ask, "subject", "question", "stopped", "recommendation", "steps") ||
+		pictureInFields(machine, "detail") || pictureInOptions(ask["options"], "label", "instruction") {
+		return true
 	}
-	options, _ := ask["options"].([]any)
-	for _, value := range options {
-		option, _ := value.(map[string]any)
-		if textMentionsPicture(option["label"]) || textMentionsPicture(option["instruction"]) {
+	questions, _ := ask["questions"].([]any)
+	for _, value := range questions {
+		question, _ := value.(map[string]any)
+		if pictureInFields(question, "prompt", "recommendation") || pictureInOptions(question["options"], "label", "detail") {
 			return true
 		}
 	}
 	return textMentionsPicture(move)
+}
+
+func pictureInFields(object map[string]any, fields ...string) bool {
+	for _, field := range fields {
+		if textMentionsPicture(object[field]) {
+			return true
+		}
+	}
+	return false
+}
+
+func pictureInOptions(value any, fields ...string) bool {
+	options, _ := value.([]any)
+	for _, value := range options {
+		option, _ := value.(map[string]any)
+		if pictureInFields(option, fields...) {
+			return true
+		}
+	}
+	return false
 }
 
 // Moves are strict JSON objects. Check their strings, including script args
@@ -43,7 +67,17 @@ func mentionsUnattachedPicture(ask, move map[string]any) bool {
 func textMentionsPicture(value any) bool {
 	switch value := value.(type) {
 	case string:
-		return localPicturePath.MatchString(hostedPictureURL.ReplaceAllString(value, " "))
+		localText := pictureURL.ReplaceAllStringFunc(value, func(match string) string {
+			scheme, _, _ := strings.Cut(match, "//")
+			scheme = strings.TrimLeftFunc(scheme, func(r rune) bool {
+				return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
+			})
+			if strings.EqualFold(scheme, "file:") {
+				return match
+			}
+			return " "
+		})
+		return localPicturePath.MatchString(localText)
 	case map[string]any:
 		for _, field := range value {
 			if textMentionsPicture(field) {

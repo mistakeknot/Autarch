@@ -474,7 +474,7 @@ Any other urgency is refused. It works on every kind of card; a machine blocker 
 			if w := commandWarning(fmt.Sprint(ask["question"])); w != "" {
 				fmt.Fprintln(cmd.ErrOrStderr(), "warning:", w)
 			}
-			if mentionsUnattachedPicture(ask, move) {
+			if mentionsUnattachedPicture(title, ask, move) {
 				fmt.Fprintln(cmd.ErrOrStderr(), "warning: card text mentions a local image path without image evidence. Attach the picture in --ask-file using evidence with a caption and image_path.")
 			}
 			ctx := cmd.Context()
