@@ -92,7 +92,7 @@ function oxlintWarnings(root) {
   const bin = join(root, "node_modules", ".bin", "oxlint");
   let raw;
   try {
-    raw = execFileSync(bin, ["-c", ".oxlintrc.json", "-f", "json", "."], { cwd: root, encoding: "utf8", maxBuffer: 64 << 20 });
+    raw = execFileSync(bin, ["-c", ".oxlintrc.json", "--threads=4", "-f", "json", "."], { cwd: root, encoding: "utf8", maxBuffer: 64 << 20 });
   } catch (e) {
     if (e.stdout) raw = e.stdout;
     else throw e;

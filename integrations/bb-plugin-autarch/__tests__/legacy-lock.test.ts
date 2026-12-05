@@ -2,11 +2,12 @@
 // temp directories. Never live: the state directory, the data directory and every build are made here.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
 import { homeUiSafety } from "./home-ui-safety";
+import { legacyInstallPath } from "./legacy-install-account";
 import { updateInfo } from "../updates";
 
 const HUI = resolve(__dirname, "../../../scripts/home-ui.sh");
@@ -26,6 +27,7 @@ const git = (cwd: string, ...args: string[]) =>
 function rig(opts: { movesFail?: boolean; noState?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), "llock-"));
   dirs.push(root);
+  const installPath = legacyInstallPath(root);
   const st = join(root, "state");
   if (!opts.noState) mkdirSync(st);
   const data = join(root, "bbdata");
@@ -69,19 +71,20 @@ esac
   });
   const log = () => (existsSync(calls) ? readFileSync(calls, "utf8") : "");
   const sha = () => (existsSync(join(st, "installed.sha")) ? readFileSync(join(st, "installed.sha"), "utf8").trim() : null);
-  return { root, st, cur, lock: join(st, "lock"), data, backup, prev, wsha, calls, env, log, sha };
+  return { root, st, cur, lock: join(st, "lock"), data, backup, prev, wsha, calls, env, log, sha, installPath };
 }
 type Rig = ReturnType<typeof rig>;
 
 const hui = (r: Rig, args: string[], extra: Record<string, string> = {}) =>
   spawnSync("bash", [HUI, ...args], { env: r.env(extra), encoding: "utf8" });
 const inst = (r: Rig, args: string[], extra: Record<string, string> = {}) =>
-  spawnSync("bash", [INST, ...args], { env: r.env(extra), encoding: "utf8" });
+  spawnSync("bash", [INST, ...args], { env: r.env({ PATH: r.installPath, ...extra }), encoding: "utf8" });
 const SHA40 = "a".repeat(40);
 
 /** Another process (its own open file description) holding the lock until killed or `secs` pass. */
 function holder(lock: string, secs = 60): Promise<ChildProcess> {
-  const p = spawn("bash", ["-c", 'exec 8>>"$1"; flock -n 8 && echo held; sleep "$2"', "holder", lock, String(secs)], { stdio: ["ignore", "pipe", "ignore"] });
+  // Keep the PID that acquired the lock alive so /proc/locks can report it.
+  const p = spawn("flock", ["--no-fork", "--nonblock", lock, "bash", "-c", 'echo held; exec sleep "$1"', "holder", String(secs)], { stdio: ["ignore", "pipe", "ignore"] });
   procs.push(p);
   return new Promise((ok, no) => {
     p.stdout!.once("data", () => ok(p));
@@ -106,7 +109,6 @@ function nestedProbe(r: Rig) {
 }
 const NOWAIT = { HOME_UI_LOCK_WAIT: "1" };
 const HOLDS = /another deploy holds the lock/;
-const isMk = userInfo().username === "mk";
 
 /** Deploy the real script in a temporary checkout, fetching only that checkout and faking npm/bb. */
 function deployRig(noState = false) {
@@ -510,7 +512,6 @@ describe("install-home-your-move.sh: lock", () => {
     expect(other.status).toBe(75);
   });
 
-  // Past the lock, --go and --rollback insist on running as the service user (or root); these need that account.
   it("the installer's lock block exports the descriptor it holds, standalone and under the runner", () => {
     // Run the block's own text (the real script's children sit behind `env -i`, which would hide the variable).
     const lines = readFileSync(INST, "utf8").split("\n");
@@ -529,7 +530,7 @@ describe("install-home-your-move.sh: lock", () => {
     expect(under.stderr).not.toContain("waiting for the destination lock");
   });
 
-  describe.skipIf(!isMk)("past the lock (as the service user)", () => {
+  describe("past the lock (with a fixture service account)", () => {
     const rollback = (r: Rig) => ["--rollback", "--previous-plugin", r.prev];
 
     it("--rollback with no lock held behaves as before", { timeout: 60_000 }, () => {
@@ -549,7 +550,7 @@ describe("install-home-your-move.sh: lock", () => {
     it("as children of the old runner's fd 9, --go and then --rollback run inherited, with no deadlock", { timeout: 60_000 }, () => {
       const r = rig();
       // The runner's exact pattern: take fd 9, then run the installer --go, then --rollback.
-      const out = underHolder(r, "runner", INST, `bash "$S" --go --commit ${SHA40}; echo go-rc=$?; bash "$S" --rollback --previous-plugin "$PREV"; echo rb-rc=$?`, NOWAIT);
+      const out = underHolder(r, "runner", INST, `bash "$S" --go --commit ${SHA40}; echo go-rc=$?; bash "$S" --rollback --previous-plugin "$PREV"; echo rb-rc=$?`, { ...NOWAIT, PATH: r.installPath });
       expect(out.stdout).toContain("go-rc=2");
       expect(out.stdout).toContain("rb-rc=0");
       expect(out.stderr).not.toContain("waiting for the destination lock");
@@ -558,7 +559,7 @@ describe("install-home-your-move.sh: lock", () => {
 
     it("as a child of a holder that exports BPD_LOCK_FD=17, --rollback runs inherited", { timeout: 60_000 }, () => {
       const r = rig();
-      const out = underHolder(r, "fd17", INST, 'bash "$S" --rollback --previous-plugin "$PREV"; echo rb-rc=$?', NOWAIT);
+      const out = underHolder(r, "fd17", INST, 'bash "$S" --rollback --previous-plugin "$PREV"; echo rb-rc=$?', { ...NOWAIT, PATH: r.installPath });
       expect(out.stdout).toContain("rb-rc=0");
       expect(out.stderr).not.toContain("waiting for the destination lock");
     });

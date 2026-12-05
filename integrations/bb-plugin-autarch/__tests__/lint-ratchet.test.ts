@@ -27,6 +27,24 @@ const ANY = AS + " an" + "y";
 const UNK = AS + " unknown " + AS;
 const DIS = "eslint-" + "disable";
 
+describe("npm run lint", () => {
+  it.each([
+    [0, 0, 0],
+    [2, 0, 1],
+    [0, 3, 1],
+    [2, 3, 1],
+  ])("combines oxlint exit %i and ratchet exit %i (expected exit %i)", (oxlint, ratchet, status) => {
+    copyFileSync(join(__dirname, "..", "package.json"), join(dir, "package.json"));
+    put("node_modules/.bin/oxlint", `#!/bin/sh\necho oxlint-ran\nexit ${oxlint}\n`);
+    chmodSync(join(dir, "node_modules/.bin/oxlint"), 0o755);
+    put("scripts/check-lint-ratchet.mjs", `console.log("ratchet-ran"); process.exit(${ratchet});\n`);
+    const result = spawnSync("npm", ["run", "lint"], { cwd: dir, encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(status);
+    expect(result.stdout).toContain("oxlint-ran");
+    expect(result.stdout).toContain("ratchet-ran");
+  });
+});
+
 describe("countEscapes", () => {
   it("counts every occurrence, not matched lines", () => {
     const c = countEscapes(`a ${ANY} ${ANY}; b ${AS} unknown   ${AS} T; // ${DIS}-next-line x\n/* ox` + `lint-disable y */`);
