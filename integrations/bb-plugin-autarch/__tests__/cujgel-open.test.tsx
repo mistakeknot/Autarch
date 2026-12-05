@@ -42,7 +42,22 @@ describe("card option targets",()=>{
     const choose=links.cardOptionSelection;
     expect(typeof choose).toBe("function");
     expect(choose("first",fakeAsk)).toEqual({option:"first",notice:null});
-    const cases: [string, OwedAsk | null][] = [["unknown",fakeAsk],["first\n",fakeAsk],["first",null],["first",{...fakeAsk,held:{reason:"fixture",by:"fixture",at:"fixture"}}],["first",{...fakeAsk,unreadable:true}],["first",{...fakeAsk,ask:{...fakeAsk.ask,options:[{...fakeAsk.ask.options[0],approval:undefined}]}}],["first",{...fakeAsk,ask:{...fakeAsk.ask,options:[{...fakeAsk.ask.options[0],on_pick:undefined}]}}]];
+    const withOption = (extra: Partial<OwedAsk["ask"]["options"][number]>): OwedAsk => ({
+      ...fakeAsk,
+      ask: { ...fakeAsk.ask, options: [{ ...fakeAsk.ask.options[0], ...extra }] },
+    });
+    const cases: [string, OwedAsk | null][] = [
+      ["unknown", fakeAsk],
+      ["first\n", fakeAsk],
+      ["first", null],
+      ["first", { ...fakeAsk, held: { reason: "fixture", by: "fixture", at: "fixture" } }],
+      ["first", { ...fakeAsk, unreadable: true }],
+      ["first", withOption({ approval: { kind: "merge", target: "example/project#1", identity: "a".repeat(40) } })],
+      ["first", withOption({ on_pick: { schema: 1, reversible: true, target_thread: "thr_fixture",
+        subject: { kind: "none" }, ruling: { bead: null, under: [] } } })],
+      ["first", withOption({ approval: undefined })],
+      ["first", withOption({ on_pick: undefined })],
+    ];
     for(const [option,card] of cases) {
       const result=choose(option,card);expect(result.option).toBeNull();expect(result.notice).toBeTruthy();
     }

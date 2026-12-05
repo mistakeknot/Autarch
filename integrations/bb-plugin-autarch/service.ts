@@ -7,6 +7,7 @@ import type { WakeAttribution } from "./wake-attribution.js";
 // Every state change goes through one Store transaction; this layer maps outcomes to
 // HTTP-shaped results and never holds state of its own.
 import { isOwnWordsForm } from "./ownwords.js";
+import { hasAsciiControl } from "./ascii.js";
 import { ImageStore, textSha, validateImages, type ImageIn, type PathsResult } from "./otherimages.js";
 import { createHash, randomUUID } from "node:crypto";
 import { buildFeed, renderFeed, type Feed } from "./feed.js";
@@ -2858,4 +2859,3 @@ export class Service {
   }
 
 }
-import { hasAsciiControl } from "./ascii.js";
