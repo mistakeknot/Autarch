@@ -229,3 +229,60 @@ func TestNormalizeRejectsMalformedPRTarget(t *testing.T) {
 		})
 	}
 }
+
+func TestPRTargetNumberSpellings(t *testing.T) {
+	const fixtureDir = "../../testdata/pr-target-writer/"
+	description, err := os.ReadFile(fixtureDir + "flag-only.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(fixtureDir + "number-spellings.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spellings struct {
+		Identity, Revision  string
+		Equivalent, Invalid []string
+	}
+	if err := json.Unmarshal(raw, &spellings); err != nil {
+		t.Fatal(err)
+	}
+	read := func(number string) (Ask, error) {
+		desc := strings.Replace(string(description), `"number":211,`, `"number":`+number+`,`, 1)
+		card, err := ParseCard(desc)
+		if err != nil {
+			return Ask{}, err
+		}
+		return card.ToV1("thr_fixture")
+	}
+	baseline, err := read("211")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, number := range spellings.Equivalent {
+		t.Run(number, func(t *testing.T) {
+			ask, err := read(number)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := Revision(ask), spellings.Revision; got != want {
+				t.Errorf("revision = %s, want %s", got, want)
+			}
+			if got, want := Identity(ask), spellings.Identity; got != want {
+				t.Errorf("identity = %s, want %s", got, want)
+			}
+			if got, want := NormalizedJSON(ask), NormalizedJSON(baseline); got != want {
+				t.Errorf("normalized ask = %s, want %s", got, want)
+			}
+		})
+	}
+	for _, number := range spellings.Invalid {
+		t.Run(number, func(t *testing.T) {
+			_, err := read(number)
+			var validation *ValidationError
+			if !errors.As(err, &validation) || len(validation.Problems) != 1 || validation.Problems[0].Field != "pr_target" {
+				t.Fatalf("want pr_target validation error, got %v", err)
+			}
+		})
+	}
+}

@@ -517,6 +517,10 @@ func normalize(in Ask) (Ask, []Problem) {
 			ps.add("pr_target", err.Error())
 		} else if err := validateOutcomeTarget("merge", map[string]any{"prs": []any{target}}); err != nil {
 			ps.add("pr_target", err.Error())
+		} else {
+			// The validated strings and bounded whole number always marshal.
+			// Encode the number as an integer token for the canonical hash encoder.
+			a.PRTarget, _ = json.Marshal(target)
 		}
 	}
 	if len(in.ReviewBy) > 0 {
