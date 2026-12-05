@@ -31,11 +31,13 @@ export type ArchiveRow = {
   decision_id: string | null;
   /** Closed cards that Home never recorded a pick for. */
   no_pick: boolean;
+  receipt_confirmed?: true;
 };
 
 export type ArchiveView = { rows: ArchiveRow[]; total: number; projects: string[]; offset: number; limit: number };
 
 const like = (s: string) => `%${s.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+const decidedAt = "COALESCE(p.picked_at, CASE WHEN receipt.receipt_id IS NOT NULL THEN d.resolved_at END, c.updated_at)";
 
 function optionLabel(bodyJson: string | null, optionId: string | null): string | null {
   if (!bodyJson || !optionId) return null;
@@ -57,7 +59,7 @@ export function archiveView(db: Database.Database, q: ArchiveQuery): ArchiveView
     args.proj = `${q.project.replace(/[\\%_]/g, (c) => `\\${c}`)}-%`;
   }
   if (q.from) {
-    where.push("COALESCE(p.picked_at, c.updated_at) >= @from");
+    where.push(`${decidedAt} >= @from`);
     args.from = q.from;
   }
   if (q.to) {
@@ -66,10 +68,10 @@ export function archiveView(db: Database.Database, q: ArchiveQuery): ArchiveView
     if (day && !Number.isNaN(day.getTime())) {
       const next = day;
       next.setUTCDate(next.getUTCDate() + 1);
-      where.push("COALESCE(p.picked_at, c.updated_at) < @to");
+      where.push(`${decidedAt} < @to`);
       args.to = next.toISOString();
     } else {
-      where.push("COALESCE(p.picked_at, c.updated_at) <= @to");
+      where.push(`${decidedAt} <= @to`);
       args.to = q.to;
     }
   }
@@ -86,12 +88,13 @@ export function archiveView(db: Database.Database, q: ArchiveQuery): ArchiveView
   const from = `FROM cards c
     LEFT JOIN decisions d ON d.task_id = c.task_id AND d.generation = (SELECT MAX(generation) FROM decisions WHERE task_id = c.task_id)
     LEFT JOIN picks p ON p.decision_id = d.id
+    LEFT JOIN script_receipt_confirmations receipt ON receipt.decision_id = d.id
     WHERE ${where.join(" AND ")}`;
   const total = (db.prepare(`SELECT COUNT(*) AS n ${from}`).get(args) as { n: number }).n;
   const raw = db
     .prepare(
-      `SELECT c.task_id, c.card_key, c.title, d.subject, c.state, COALESCE(p.picked_at, c.updated_at) AS decided_at,
-              p.option_id, p."by" AS by, p.reason, d.generation, d.id AS decision_id, d.body_json
+      `SELECT c.task_id, c.card_key, c.title, d.subject, c.state, ${decidedAt} AS decided_at,
+              p.option_id, p."by" AS by, p.reason, d.generation, d.id AS decision_id, d.body_json, receipt.receipt_id
        ${from} ORDER BY decided_at DESC, c.card_key DESC LIMIT @limit OFFSET @offset`,
     )
     .all({ ...args, limit, offset }) as Array<Record<string, string | number | null>>;
@@ -110,6 +113,7 @@ export function archiveView(db: Database.Database, q: ArchiveQuery): ArchiveView
     generation: (r.generation as number | null) ?? null,
     decision_id: (r.decision_id as string | null) ?? null,
     no_pick: r.option_id == null,
+    ...(r.receipt_id ? { receipt_confirmed: true } : {}),
   }));
   const projects = (
     db.prepare("SELECT DISTINCT substr(card_key, 1, instr(card_key, '-') - 1) AS p FROM cards WHERE state IN ('ruled','closed') AND instr(card_key, '-') > 0 ORDER BY p").all() as { p: string }[]

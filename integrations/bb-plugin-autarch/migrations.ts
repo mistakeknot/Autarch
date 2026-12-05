@@ -20,7 +20,7 @@ import {
 export { BackupNotVerifiedError, QuiesceRequiredError } from "./backup.js";
 
 /** The schema version this code writes and the highest it can read. */
-export const CODE_VERSION = 8;
+export const CODE_VERSION = 9;
 
 export interface Migration {
   version: number;
@@ -605,6 +605,29 @@ WHEN EXISTS(SELECT 1 FROM decision_cujgel WHERE decision_id=NEW.decision_id)
 BEGIN SELECT RAISE(ABORT, 'Cujgel snapshot already exists'); END;
 `;
 
+const V9 = `
+CREATE TABLE script_receipt_confirmations (
+  decision_id TEXT PRIMARY KEY REFERENCES decisions(id),
+  script_path TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  receipt_id TEXT UNIQUE,
+  reported_at TEXT,
+  CHECK ((receipt_id IS NULL) = (reported_at IS NULL))
+);
+CREATE INDEX script_receipt_artifact ON script_receipt_confirmations(script_path, sha256);
+-- Existing cards work with prior readers until the new card contract is used.
+CREATE TRIGGER script_receipt_reader_fence AFTER INSERT ON script_receipt_confirmations
+BEGIN
+  UPDATE schema_meta SET value = MAX(value, 9) WHERE key = 'min_reader_version';
+END;
+-- An older writer already running when the fence rose cannot reopen a completed click.
+CREATE TRIGGER script_receipt_closed BEFORE UPDATE OF state, display_reason ON cards
+WHEN (NEW.state <> 'closed' OR NEW.display_reason IS NOT NULL)
+  AND EXISTS (SELECT 1 FROM decisions d JOIN script_receipt_confirmations r ON r.decision_id = d.id
+    WHERE d.task_id = OLD.task_id AND r.receipt_id IS NOT NULL)
+BEGIN SELECT RAISE(IGNORE); END;
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, sql: V1 },
   { version: 2, sql: V2 },
@@ -614,6 +637,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 6, sql: V6 },
   { version: 7, sql: V7 },
   { version: 8, sql: V8 },
+  { version: 9, sql: V9 },
 ];
 
 const META = `CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)`;

@@ -33,7 +33,9 @@ export function ArchiveRowView({ row, onBringBack, busy, error }: { row: Archive
         <span className="text-sm font-semibold">{row.title}</span>
         <span className="ml-auto text-xs text-muted-foreground">{row.decided_at.slice(0, 16).replace("T", " ")}</span>
       </div>
-      {row.no_pick ? (
+      {row.receipt_confirmed ? (
+        <p className="m-0 text-xs text-muted-foreground">Completed from the script run receipt.</p>
+      ) : row.no_pick ? (
         <p className="m-0 text-xs text-muted-foreground" data-archive-nopick>Closed without a pick recorded in Citadel.</p>
       ) : (
         <p className="m-0 text-sm" data-archive-pick>
@@ -43,7 +45,7 @@ export function ArchiveRowView({ row, onBringBack, busy, error }: { row: Archive
         </p>
       )}
       {error ? <p className="m-0 text-xs text-[var(--destructive-text,var(--destructive))]" role="alert" data-archive-error>Could not bring it back: {error}</p> : null}
-      {onBringBack ? (
+      {onBringBack && !row.receipt_confirmed ? (
         <div>
           <ActionButton aria-disabled={blocked || undefined} aria-describedby={unavailable ? reasonId : undefined} className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50" onClick={() => { if (!blocked && !submitted.current) setConfirming(true); }} data-archive-bringback={row.card_key}>Bring back</ActionButton>
           <Dialog open={confirming} onOpenChange={setConfirming}>

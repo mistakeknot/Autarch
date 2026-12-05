@@ -2,6 +2,9 @@
  "kind": "move",
  "env": {"HOME_MOVE_READ_HOSTS": "docs.example.test"},
  "cases": [
+    {"name": "script confirmation", "body": "{\"schema\":\"home-move/v1\",\"kind\":\"script\",\"script\":{\"path\":\"/opt/handoffs/complete.sh\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"confirm_receipt\":true}", "kind": "script", "error": null},
+    {"name": "script confirmation must opt in with true", "body": "{\"schema\":\"home-move/v1\",\"kind\":\"script\",\"script\":{\"path\":\"/opt/handoffs/complete.sh\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"confirm_receipt\":false}", "error": "confirm_receipt requires true and a reportable script with no args or recovery"},
+    {"name": "script confirmation cannot attest arguments", "body": "{\"schema\":\"home-move/v1\",\"kind\":\"script\",\"script\":{\"path\":\"/opt/handoffs/complete.sh\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"args\":[\"--check\"]},\"confirm_receipt\":true}", "error": "confirm_receipt requires true and a reportable script with no args or recovery"},
   {
    "name": "script with args and recover",
    "body": "{\"schema\":\"home-move/v1\",\"kind\":\"script\",\"script\":{\"path\":\"/srv/x/run.sh\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"args\":[\"--check\",\"--dir=/tmp/x\"],\"recover\":{\"path\":\"/srv/x/undo.sh\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}",

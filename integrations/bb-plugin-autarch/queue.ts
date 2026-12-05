@@ -22,6 +22,8 @@ export interface QueueDeps {
   pollMs?: number;
   /** Runs the due card write-backs after each poll, whether or not the poll's reads succeeded. */
   writer?: CardWriter;
+  /** The direct report-tell log configured by Home's server wiring. */
+  receiptLog?: string;
 }
 
 export interface QueueStatus {
@@ -192,6 +194,8 @@ export class Queue {
       note(await service.ingestCard(t, { comments: comments(id) }));
       service.bumpClosedRetry(id);
     }
+    if (this.deps.receiptLog && unavailable === null &&
+        await service.reconcileScriptReceipts(all, this.deps.receiptLog, tasks)) changed = true;
     // Forget cards that left the list so a later return is ingested again.
     for (const id of [...this.digest.keys()]) if (!listed.has(id)) this.digest.delete(id);
 

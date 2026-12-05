@@ -54,7 +54,8 @@ const RDONLY_PLUS_FSYNC = new Set(["backup.ts"]);
 // settled.ts reads one coordinator's settled-for-mk.md O_RDONLY | O_NOFOLLOW and writes nothing.
 // docread.ts is the document reader: it opens one allowlisted file O_RDONLY | O_NOFOLLOW and writes nothing.
 // evidencestore.ts reads only a content hash beneath the separate evidence root.
-const RDONLY_ONLY = new Set(["rootrun.ts", "docread.ts", "settled.ts", "evidencestore.ts"]);
+// script-receipts.ts opens the producer's directories and log read-only and without following symlinks.
+const RDONLY_ONLY = new Set(["rootrun.ts", "docread.ts", "settled.ts", "evidencestore.ts", "script-receipts.ts"]);
 
 describe("fs write scope (plan Task 2.7)", () => {
   it("only ruling.ts, export.ts, ledger.ts, otherimages.ts and trigger.ts write; backup.ts only opens read-only and fsyncs; rootrun.ts and docread.ts only open read-only", () => {
@@ -85,6 +86,7 @@ describe("fs write scope (plan Task 2.7)", () => {
     expect(uses("docread.ts")).toEqual(["openSync"]);
     expect(uses("settled.ts")).toEqual(["openSync"]);
     expect(uses("evidencestore.ts")).toEqual(["openSync"]);
+    expect(uses("script-receipts.ts")).toEqual(["open", "open", "open"]);
     expect(uses("trigger.ts")).toEqual(["openSync"]);
     expect(uses("followthrough-reminder.ts")).toEqual(expect.arrayContaining(["openSync", "mkdirSync", "writeSync", "renameSync", "unlinkSync", "fsyncSync"]));
     // Pilot configuration is shared with the filer, not plugin-owned. Metrics use

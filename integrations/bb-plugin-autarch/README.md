@@ -127,6 +127,34 @@ In Archive, **Bring back** reopens a saved question as a fresh round, including
 cards closed without a pick. Earlier answers and comments stay in history.
 Citadel notifies the asking thread, or the vizier when that thread is gone.
 
+### Script confirmations
+
+For a handoff that only asks mk to confirm a completed script, set
+`"confirm_receipt": true` at the top level of the script's `home-move/v1` file.
+File it with `autarch needs-mk file --move` and use the generated **Done** and
+**Not now** choices. The script move carries its exact absolute path and
+SHA-256. Use a separate manual ask for scripts with arguments or a recovery
+script.
+
+Mk runs the handoff. Report the real run's exit result through `report-tell`
+under the same account as Home. Rehearsals and dry runs should omit receipt
+flags or use an isolated log. Home reads the adjacent receipt and v1 metadata from
+`~/.local/state/report-tell/receipts.log` on its normal queue poll. A single
+matching success can complete the confirmation if its recorded UTC second is
+strictly after the current generation was filed and no later than the poll
+time. The producer's optional `--card` and `--generation` flags bind the report
+to that generation. Without them, the same artifact must identify exactly
+one confirmation that was pending at report time. Multiple matching records,
+including conflicting failures, leave the confirmation for mk. Home reads
+only the default log on Linux. An unreadable, unsafe, or larger-than-8-MiB
+log leaves the confirmation pending.
+
+Completion appears in Archive. The Tasks record keeps its status and labels.
+The receipt UUID is saved once in Home. For a new confirmation after completion,
+file a new card. Schema v9 takes a verified backup before upgrading an existing
+store. Filing the first eligible confirmation raises the minimum Home reader
+version to v9.
+
 ## Configure
 
 ```

@@ -219,3 +219,26 @@ func TestAskKeyUpdateWithLegacyPlugin(t *testing.T) {
 		}
 	}
 }
+
+func TestAskKeyUpdateReportsClosureDuringEdit(t *testing.T) {
+	f, fl, state := updateRig(t)
+	ctx := context.Background()
+	req := testReq()
+	req.Ask["ask_key"] = "receipt-completion-race"
+	first, err := fl.FileOrUpdateCard(ctx, req, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Ask["question"] = "A new question?"
+	before := f.fail
+	f.fail = func(args []string) *BBResult {
+		if len(args) >= 2 && args[0] == "tasks" && args[1] == "update" {
+			*state = "closed"
+		}
+		return before(args)
+	}
+	res, err := fl.FileOrUpdateCard(ctx, req, "")
+	if !errors.Is(err, ErrOutcomeUnknown) || !res.Updated || res.ID != first.ID || f.count("tasks", "update") != 1 {
+		t.Fatalf("res=%+v, err=%v, updates=%d", res, err, f.count("tasks", "update"))
+	}
+}

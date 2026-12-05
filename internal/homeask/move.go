@@ -168,7 +168,11 @@ func ParseMove(body string) (Move, error) {
 	default:
 		return Move{}, errors.New("kind must be script, pr, read or context")
 	}
-	if err := onlyKeys(o, []string{"schema", "kind", kind}, "home-move/v1"); err != nil {
+	allowed := []string{"schema", "kind", kind}
+	if kind == "script" {
+		allowed = append(allowed, "confirm_receipt")
+	}
+	if err := onlyKeys(o, allowed, "home-move/v1"); err != nil {
 		return Move{}, err
 	}
 	m, present := o[kind]
@@ -203,6 +207,13 @@ func ParseMove(body string) (Move, error) {
 			}
 			if err := moveScriptRef(r, "recover"); err != nil {
 				return Move{}, err
+			}
+		}
+		if value, has := o["confirm_receipt"]; has {
+			enabled, _ := value.(bool)
+			args, _ := so["args"].([]any)
+			if !enabled || len(args) != 0 || so["recover"] != nil || len(so["path"].(string)) > 501 {
+				return Move{}, errors.New("confirm_receipt requires true and a reportable script with no args or recovery")
 			}
 		}
 	case "pr":
