@@ -84,7 +84,8 @@ for (const group of numberSpellings.valid) {
 }
 
 it.each(numberSpellings.invalid)("refuses invalid PR number %s when reading a card", number => {
-  expect(() => readNumberCard(number)).toThrow(/pr_target/);
+  expect(() => readNumberCard(number))
+    .toThrow(/^home-ask: pr_target requires a repository, positive PR number and full lowercase head$/);
 });
 
 it.each(["flag-only", "flag-and-typed", "typed-only", "old-card"])(

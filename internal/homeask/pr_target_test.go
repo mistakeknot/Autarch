@@ -341,10 +341,18 @@ func TestPRTargetNumberSpellings(t *testing.T) {
 	}
 	for _, number := range spellings.Invalid {
 		t.Run(number, func(t *testing.T) {
+			wantReason := "PR target requires a repository and positive PR number"
+			if number == "1e400" {
+				// JSON decoding rejects overflow before the PR target validator runs.
+				wantReason = "json: cannot unmarshal number 1e400 into Go value of type float64"
+			}
 			_, err := read(number)
 			var validation *ValidationError
 			if !errors.As(err, &validation) || len(validation.Problems) != 1 || validation.Problems[0].Field != "pr_target" {
 				t.Fatalf("want pr_target validation error, got %v", err)
+			}
+			if got := validation.Problems[0].Why; got != wantReason {
+				t.Errorf("pr_target reason = %q, want %q", got, wantReason)
 			}
 		})
 	}
