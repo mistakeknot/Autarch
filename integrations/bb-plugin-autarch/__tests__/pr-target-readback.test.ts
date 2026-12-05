@@ -14,8 +14,43 @@ const target = { repo: "o/r", number: 211, head: "58814293" + "a".repeat(32) };
 const outcome = { schema: 1, kind: "merge", target: { prs: [target] }, by_when: { after_seconds: 7200 } };
 
 const writerFixtures = new URL("../../../testdata/pr-target-writer/", import.meta.url);
-const numberSpellings: { valid: { identity: string; revision: string; equivalent: string[] }[]; invalid: string[] } =
-  JSON.parse(readFileSync(new URL("number-spellings.json", writerFixtures), "utf8"));
+type NumberSpellingsFixture = {
+  valid: { identity: string; revision: string; equivalent: string[] }[];
+  invalid: string[];
+};
+
+function readNumberSpellingsFixture(raw: string): NumberSpellingsFixture {
+  const fixture = "number-spellings.json";
+  const spellings: NumberSpellingsFixture = JSON.parse(raw);
+  if (!Array.isArray(spellings?.valid) || spellings.valid.length === 0) {
+    throw new Error(`${fixture}: valid must be a nonempty array`);
+  }
+  for (const [index, group] of spellings.valid.entries()) {
+    if (!Array.isArray(group?.equivalent) || group.equivalent.length === 0) {
+      throw new Error(`${fixture}: valid[${index}].equivalent has no first spelling`);
+    }
+    const [first] = group.equivalent;
+    if (typeof first !== "string" || !/^[1-9][0-9]*$/.test(first)) {
+      throw new Error(`${fixture}: valid[${index}].equivalent[0] must be a canonical decimal integer, got ${JSON.stringify(first)}`);
+    }
+  }
+  return spellings;
+}
+
+it.each([
+  ["missing valid", '{"invalid":[]}', "valid must be a nonempty array"],
+  ["empty valid", '{"valid":[],"invalid":[]}', "valid must be a nonempty array"],
+  ["non-array valid", '{"valid":{},"invalid":[]}', "valid must be a nonempty array"],
+  ["missing equivalent", '{"valid":[{}],"invalid":[]}', "valid[0].equivalent has no first spelling"],
+  ["empty equivalent", '{"valid":[{"equivalent":[]}],"invalid":[]}', "valid[0].equivalent has no first spelling"],
+  ["decimal first", '{"valid":[{"equivalent":["211.0","211"]}],"invalid":[]}', "valid[0].equivalent[0] must be a canonical decimal integer"],
+  ["exponent first", '{"valid":[{"equivalent":["2.11e2","211"]}],"invalid":[]}', "valid[0].equivalent[0] must be a canonical decimal integer"],
+  ["leading zero", '{"valid":[{"equivalent":["0211","211"]}],"invalid":[]}', "valid[0].equivalent[0] must be a canonical decimal integer"],
+])("rejects the number spelling fixture with %s", (_name, raw, diagnostic) => {
+  expect(() => readNumberSpellingsFixture(raw)).toThrow("number-spellings.json: " + diagnostic);
+});
+
+const numberSpellings = readNumberSpellingsFixture(readFileSync(new URL("number-spellings.json", writerFixtures), "utf8"));
 
 function readNumberCard(number: string) {
   const description = readFileSync(new URL("flag-only.md", writerFixtures), "utf8")
