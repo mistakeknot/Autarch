@@ -1,7 +1,7 @@
 // The shared destination lock in the two legacy scripts (scripts/home-ui.sh, scripts/install-home-your-move.sh), against a stub bb and
 // temp directories. Never live: the state directory, the data directory and every build are made here.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -40,8 +40,8 @@ function rig(opts: { movesFail?: boolean; noState?: boolean } = {}) {
   const wrepo = join(root, "w");
   const prev = join(wrepo, "integrations", "bb-plugin-autarch");
   mkdirSync(prev, { recursive: true });
-  const installScript = join(wrepo, "scripts", "install-home-your-move.sh");
-  mkdirSync(join(wrepo, "scripts"));
+  const installScript = join(wrepo, "installer-fixture", "install-home-your-move.sh");
+  mkdirSync(join(wrepo, "installer-fixture"));
   copyLegacyInstaller(INST, installScript, root);
   writeFileSync(join(prev, "migrations.ts"), "export const CODE_VERSION = 3;\n");
   git(wrepo, "init", "-q");
@@ -371,13 +371,22 @@ describe("home-ui.sh: lock, rollback record", () => {
   it("check and migrate-check take no lock", async () => {
     const r = rig();
     await holder(r.lock);
-    writeFileSync(join(r.cur, "migrations.ts"), "export const CODE_VERSION = 3;\n");
+    writeFileSync(join(r.cur, "migrations.ts"), `
+export const CODE_VERSION = 3;
+export function readSchemaState(db) {
+  return db.prepare("select value from schema_meta where key = 'schema_version'").get();
+}
+export function migrate(db) {
+  if (readSchemaState(db)?.value !== "3") throw new Error("Unexpected fixture schema");
+}
+`);
     writeFileSync(join(r.cur, "package.json"), "{}");
-    mkdirSync(join(r.cur, "node_modules"), { recursive: true });
+    symlinkSync(resolve(__dirname, "../node_modules"), join(r.cur, "node_modules"), "dir");
     const out = hui(r, ["check", "--path", r.cur], NOWAIT);
     expect(out.status).toBe(0);
     expect(out.stderr).not.toMatch(HOLDS);
     const mig = hui(r, ["migrate-check", "--path", r.cur], NOWAIT);
+    expect(mig.status, mig.stdout + mig.stderr).toBe(0);
     expect(mig.stderr).not.toMatch(HOLDS);
     expect(mig.stderr).not.toContain("waiting for the destination lock");
   });
