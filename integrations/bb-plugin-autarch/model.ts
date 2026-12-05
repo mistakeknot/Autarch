@@ -1,5 +1,6 @@
 import { parseOnPick, type OnPick } from "./onpick.js";
 import { validateStopped } from "./stopped.js";
+import { hasAsciiControl } from "./ascii.js";
 // The TypeScript side of the Home ask protocol: the shared filing request
 // (schema/home-ask/v1), its validation and defaults, and the three hashes
 // derived from it (identity, revision, semanticKey).
@@ -189,7 +190,6 @@ const OUTCOME_REPO = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$(?![\s\S])/;
 const OUTCOME_PR_URL = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/[1-9][0-9]{0,8}$(?![\s\S])/;
 const OUTCOME_HEAD = /^[0-9a-f]{40}$(?![\s\S])/;
 const OUTCOME_SHA = /^[0-9a-f]{64}$(?![\s\S])/;
-const OUTCOME_CONTROL = /[\u0000-\u001f\u007f]/u;
 
 function canonicalCardInstant(value: unknown): string {
   const match = typeof value === "string" && CARD_INSTANT.exec(value);
@@ -277,7 +277,7 @@ function parseExpectedOutcome(input: unknown): ExpectedOutcome {
       known(target, ["path", "sha256"], "target");
       const { path, sha256 } = target;
       if (typeof path !== "string" || !path.isWellFormed() || path.normalize("NFC") !== path || new TextEncoder().encode(path).length > 4096 ||
-          !path.startsWith("/") || path.includes("\\") || OUTCOME_CONTROL.test(path) ||
+          !path.startsWith("/") || path.includes("\\") || hasAsciiControl(path) ||
           path.slice(1).split("/").some(part => part === "" || part === "." || part === "..")) {
         return fail("target requires a canonical absolute path");
       }

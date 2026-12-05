@@ -26,7 +26,7 @@ function object(raw: unknown, fields: string[], required = fields): Record<strin
   return o;
 }
 // Unicode White_Space plus U+FEFF; keep in parity with onPickSpace in Go.
-const ON_PICK_SPACE = /^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*$/u;
+const ON_PICK_SPACE = /^[\t-\r\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*$/u;
 function text(raw: unknown, max: number): string {
   if (typeof raw !== "string" || !raw.isWellFormed() || ON_PICK_SPACE.test(raw) || [...raw].length > max || raw.includes("\0")) return fail("invalid text");
   return raw;
@@ -73,7 +73,7 @@ export function parseOnPick(raw: unknown, option: AskOption, context: CardValida
 export function validateOnPickJSON(raw: string): void {
   // Validate syntax before walking tokens. Never use the rounded numeric values.
   JSON.parse(raw);
-  const tokens = raw.match(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}\[\]:,]/g)!;
+  const tokens = raw.match(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}[\]:,]/g)!;
   class NumberToken { constructor(readonly spelling: string) {} }
   let i = 0;
   const value = (): unknown => {

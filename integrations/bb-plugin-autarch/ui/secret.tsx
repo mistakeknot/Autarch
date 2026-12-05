@@ -77,7 +77,7 @@ export function SecretSection({ metadata }: { metadata: SecretMetadata }) {
       for (const name of metadata.names) values[name] = (element.elements.namedItem(name) as HTMLInputElement).value;
       element.reset(); setRevealed({}); setError(null);
       if (Object.values(values).some(v => /[\r\n]/.test(v))) { for (const name of metadata.names) delete values[name]; setError("Values cannot contain line breaks. Every secret must be a non-empty single-line value no larger than 16 KiB."); return; }
-      if (Object.values(values).some(v => !v || v.length > 16384 || /[\r\n\x00]/.test(v))) { for (const name of metadata.names) delete values[name]; setError("Every secret must be a non-empty single-line value no larger than 16 KiB."); return; }
+      if (Object.values(values).some(v => !v || v.length > 16384 || v.includes("\0"))) { for (const name of metadata.names) delete values[name]; setError("Every secret must be a non-empty single-line value no larger than 16 KiB."); return; }
       setBusy(true);
       try {
         await sdk.threads.interactions.respond({ threadId: metadata.thread, interactionId: state.id, value: { values } });

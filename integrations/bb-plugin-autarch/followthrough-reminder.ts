@@ -184,7 +184,7 @@ export class ReminderConsumer {
       } else {
         let current: string | null;
         try { current = identity(old.data.pid); }
-        catch (e) {
+        catch {
           // A legacy PID-only file cannot attest ownership, even on EPERM. Give it
           // the initialization grace; valid new-format metadata errors refuse visibly.
           if (old.data.start || young) throw new LockRefusal("lock-owner-unavailable");
@@ -233,6 +233,20 @@ export class ReminderConsumer {
     const gate = TAKEOVER_GATE;
     const temp = `${gate}-${owner.token}`;
     const stage = this.directory(parent, temp);
+    const cleanStage = (published: boolean) => {
+      // Move the gate out of the way while it is still nonempty.
+      if (published) {
+        try { this.move(parent, gate, temp); }
+        catch {
+          // Record the exact failed release for the next run, even if the stale
+          // consumer.lock is gone. The service logs the receipt-free refusal.
+          failedGateReleases.set(this.lockKey, owner.token);
+          throw new LockRefusal("takeover-gate-release-failed");
+        }
+      }
+      try { this.remove(stage, "owner.json"); } catch (e) { if (!absent(e)) throw e; }
+      rmdirSync(this.spoolPath(parent, temp));
+    };
     let published = false;
     try {
       this.write(stage, "owner.json", owner, true);
@@ -261,18 +275,9 @@ export class ReminderConsumer {
       published = true;
       if (snapshot) this.remove(parent, "consumer.lock", snapshot.stat, snapshot.text);
     } finally {
-      // Move the gate out of the way while it is still nonempty.
-      if (published) {
-        try { this.move(parent, gate, temp); }
-        catch {
-          // Record the exact failed release for the next run, even if the stale
-          // consumer.lock is gone. The service logs the receipt-free refusal.
-          failedGateReleases.set(this.lockKey, owner.token);
-          throw new LockRefusal("takeover-gate-release-failed");
-        }
-      }
-      try { this.remove(stage, "owner.json"); } catch (e) { if (!absent(e)) throw e; }
-      rmdirSync(this.spoolPath(parent, temp));
+      // A failed release takes precedence over a failed take-over because it
+      // leaves the gate in place and needs a distinct recovery on the next run.
+      cleanStage(published);
     }
   }
   private cleanTakeoverLeftovers() {
