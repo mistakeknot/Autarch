@@ -2,12 +2,12 @@
 // the client after the server did the work (mk-fg2io). A copy of the script runs inside a throwaway git repo against a stub bb whose
 // state lives in files. Never live: no real bb, data directory, state directory or plugin is touched.
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync, copyFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
-import { legacyInstallPath } from "./legacy-install-account";
+import { copyLegacyInstaller } from "./legacy-install-account";
 
 const SCRIPT = resolve(__dirname, "../../../scripts/install-home-your-move.sh");
 const dirs: string[] = [];
@@ -38,14 +38,13 @@ interface RigOpts { schema?: number | null; moves?: boolean; plugin?: "running" 
 function rig(opts: RigOpts = {}) {
   const root = mkdtempSync(join(tmpdir(), "ihfp-"));
   dirs.push(root);
-  const path = legacyInstallPath(root);
   // A throwaway checkout holding a copy of the script: REPO is derived from the script's own location.
   const repo = join(root, "repo");
   const plugin = join(repo, "integrations", "bb-plugin-autarch");
   mkdirSync(join(repo, "scripts"), { recursive: true });
   mkdirSync(join(plugin, "dist"), { recursive: true });
   mkdirSync(join(plugin, "node_modules"));
-  copyFileSync(SCRIPT, join(repo, "scripts", "install-home-your-move.sh"));
+  copyLegacyInstaller(SCRIPT, join(repo, "scripts", "install-home-your-move.sh"), root);
   writeFileSync(join(plugin, "migrations.ts"), "export const CODE_VERSION = 4;\n");
   const hourAgo = new Date(Date.now() - 3_600_000);
   for (const f of ["server.js", "server.meta.json", "app.js", "app.meta.json", "app.css"]) {
@@ -141,7 +140,7 @@ esac
   const prev = join(root, "prev-plugin");
   mkdirSync(prev);
   const env = (extra: Record<string, string> = {}): Record<string, string> => ({
-    PATH: path, HOME: root, HOME_BB_BIN: bb, HOME_BB_DATA: data, HOME_UI_STATE_DIR: st, HOME_YOUR_MOVE_OUT_DIR: out,
+    PATH: process.env.PATH!, HOME: root, HOME_BB_BIN: bb, HOME_BB_DATA: data, HOME_UI_STATE_DIR: st, HOME_YOUR_MOVE_OUT_DIR: out,
     HOME_UI_LOCK_WAIT: "1", HOME_YOUR_MOVE_RECHECK_WAIT: "3", HOME_YOUR_MOVE_RECHECK_INTERVAL: "1", ...extra,
   });
   const inst = (args: string[], extra: Record<string, string> = {}) =>

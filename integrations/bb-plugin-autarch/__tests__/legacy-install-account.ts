@@ -1,10 +1,10 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Model the installer's account lookups with the fixture's home and actual UID.
-// The installer keeps its production account checks. Only these test children
-// see the synthetic account, and they still run with the caller's permissions.
-export function legacyInstallPath(root: string): string {
+// Only a temporary script copy sees this account, and still runs with the
+// caller's permissions. The original script keeps its fixed system PATH.
+export function copyLegacyInstaller(source: string, destination: string, root: string): void {
   const bin = join(root, "account-bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "getent"), `#!/bin/sh
@@ -21,5 +21,13 @@ case "$#" in
 esac
 exec /usr/bin/id "$@"
 `, { mode: 0o755 });
-  return `${bin}:${process.env.PATH}`;
+
+  const lines = readFileSync(source, "utf8").split("\n");
+  const systemPath = "export PATH=/usr/local/bin:/usr/bin:/bin";
+  const pathIndex = lines.indexOf(systemPath);
+  if (pathIndex < 0 || pathIndex !== lines.lastIndexOf(systemPath)) {
+    throw new Error("Expected one fixed PATH in the legacy installer");
+  }
+  lines[pathIndex] = 'export PATH="$HOME/account-bin:/usr/local/bin:/usr/bin:/bin"';
+  writeFileSync(destination, lines.join("\n"));
 }

@@ -29,6 +29,8 @@ PATH=/usr/bin:/bin command -v fuser >/dev/null ||
 
 visit_tools=$(mktemp -d)
 trap 'rm -rf "$visit_tools" "${visit_home:-}"' EXIT
+flock --no-fork --nonblock "$visit_tools/flock-probe" true ||
+  missing "guest image owner must provide util-linux flock with --no-fork for the lock-holder fixtures"
 # The root launcher fixtures require non-writable-by-others ancestors, so
 # their private home must be under the runner's home rather than /tmp.
 visit_home=$(mktemp -d "$HOME/.autarch-ci.XXXXXX")

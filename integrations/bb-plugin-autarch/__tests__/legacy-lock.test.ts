@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
 import { homeUiSafety } from "./home-ui-safety";
-import { legacyInstallPath } from "./legacy-install-account";
+import { copyLegacyInstaller } from "./legacy-install-account";
 import { updateInfo } from "../updates";
 
 const HUI = resolve(__dirname, "../../../scripts/home-ui.sh");
@@ -27,7 +27,6 @@ const git = (cwd: string, ...args: string[]) =>
 function rig(opts: { movesFail?: boolean; noState?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), "llock-"));
   dirs.push(root);
-  const installPath = legacyInstallPath(root);
   const st = join(root, "state");
   if (!opts.noState) mkdirSync(st);
   const data = join(root, "bbdata");
@@ -41,6 +40,9 @@ function rig(opts: { movesFail?: boolean; noState?: boolean } = {}) {
   const wrepo = join(root, "w");
   const prev = join(wrepo, "integrations", "bb-plugin-autarch");
   mkdirSync(prev, { recursive: true });
+  const installScript = join(wrepo, "scripts", "install-home-your-move.sh");
+  mkdirSync(join(wrepo, "scripts"));
+  copyLegacyInstaller(INST, installScript, root);
   writeFileSync(join(prev, "migrations.ts"), "export const CODE_VERSION = 3;\n");
   git(wrepo, "init", "-q");
   git(wrepo, "add", "-A");
@@ -71,14 +73,14 @@ esac
   });
   const log = () => (existsSync(calls) ? readFileSync(calls, "utf8") : "");
   const sha = () => (existsSync(join(st, "installed.sha")) ? readFileSync(join(st, "installed.sha"), "utf8").trim() : null);
-  return { root, st, cur, lock: join(st, "lock"), data, backup, prev, wsha, calls, env, log, sha, installPath };
+  return { root, st, cur, lock: join(st, "lock"), data, backup, prev, wsha, calls, env, log, sha, installScript };
 }
 type Rig = ReturnType<typeof rig>;
 
 const hui = (r: Rig, args: string[], extra: Record<string, string> = {}) =>
   spawnSync("bash", [HUI, ...args], { env: r.env(extra), encoding: "utf8" });
 const inst = (r: Rig, args: string[], extra: Record<string, string> = {}) =>
-  spawnSync("bash", [INST, ...args], { env: r.env({ PATH: r.installPath, ...extra }), encoding: "utf8" });
+  spawnSync("bash", [r.installScript, ...args], { env: r.env(extra), encoding: "utf8" });
 const SHA40 = "a".repeat(40);
 
 /** Another process (its own open file description) holding the lock until killed or `secs` pass. */
@@ -508,7 +510,7 @@ describe("install-home-your-move.sh: lock", () => {
     const r = rig();
     await holder(r.lock);
     expect(inst(r, ["--rollback"], { ...NOWAIT, BPD_LOCK_FD: "17" }).status).toBe(75);
-    const other = spawnSync("bash", ["-c", 'exec 17>>"$ST/other"; bash "$S" --rollback'], { env: r.env({ S: INST, ST: r.root, BPD_LOCK_FD: "17", ...NOWAIT }), encoding: "utf8" });
+    const other = spawnSync("bash", ["-c", 'exec 17>>"$ST/other"; bash "$S" --rollback'], { env: r.env({ S: r.installScript, ST: r.root, BPD_LOCK_FD: "17", ...NOWAIT }), encoding: "utf8" });
     expect(other.status).toBe(75);
   });
 
@@ -550,7 +552,7 @@ describe("install-home-your-move.sh: lock", () => {
     it("as children of the old runner's fd 9, --go and then --rollback run inherited, with no deadlock", { timeout: 60_000 }, () => {
       const r = rig();
       // The runner's exact pattern: take fd 9, then run the installer --go, then --rollback.
-      const out = underHolder(r, "runner", INST, `bash "$S" --go --commit ${SHA40}; echo go-rc=$?; bash "$S" --rollback --previous-plugin "$PREV"; echo rb-rc=$?`, { ...NOWAIT, PATH: r.installPath });
+      const out = underHolder(r, "runner", r.installScript, `bash "$S" --go --commit ${SHA40}; echo go-rc=$?; bash "$S" --rollback --previous-plugin "$PREV"; echo rb-rc=$?`, NOWAIT);
       expect(out.stdout).toContain("go-rc=2");
       expect(out.stdout).toContain("rb-rc=0");
       expect(out.stderr).not.toContain("waiting for the destination lock");
@@ -559,7 +561,7 @@ describe("install-home-your-move.sh: lock", () => {
 
     it("as a child of a holder that exports BPD_LOCK_FD=17, --rollback runs inherited", { timeout: 60_000 }, () => {
       const r = rig();
-      const out = underHolder(r, "fd17", INST, 'bash "$S" --rollback --previous-plugin "$PREV"; echo rb-rc=$?', { ...NOWAIT, PATH: r.installPath });
+      const out = underHolder(r, "fd17", r.installScript, 'bash "$S" --rollback --previous-plugin "$PREV"; echo rb-rc=$?', NOWAIT);
       expect(out.stdout).toContain("rb-rc=0");
       expect(out.stderr).not.toContain("waiting for the destination lock");
     });
