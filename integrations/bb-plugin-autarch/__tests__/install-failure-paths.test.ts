@@ -2,14 +2,14 @@
 // the client after the server did the work (mk-fg2io). A copy of the script runs inside a throwaway git repo against a stub bb whose
 // state lives in files. Never live: no real bb, data directory, state directory or plugin is touched.
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync, copyFileSync } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
+import { copyLegacyInstaller } from "./legacy-install-account";
 
 const SCRIPT = resolve(__dirname, "../../../scripts/install-home-your-move.sh");
-const isMk = userInfo().username === "mk";
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
 
@@ -44,7 +44,7 @@ function rig(opts: RigOpts = {}) {
   mkdirSync(join(repo, "scripts"), { recursive: true });
   mkdirSync(join(plugin, "dist"), { recursive: true });
   mkdirSync(join(plugin, "node_modules"));
-  copyFileSync(SCRIPT, join(repo, "scripts", "install-home-your-move.sh"));
+  copyLegacyInstaller(SCRIPT, join(repo, "scripts", "install-home-your-move.sh"), root);
   writeFileSync(join(plugin, "migrations.ts"), "export const CODE_VERSION = 4;\n");
   const hourAgo = new Date(Date.now() - 3_600_000);
   for (const f of ["server.js", "server.meta.json", "app.js", "app.meta.json", "app.css"]) {
@@ -157,7 +157,7 @@ esac
 
 const changedAnything = (calls: string[]) => calls.some((c) => /^plugin (disable|install|enable)\b/.test(c));
 
-describe.skipIf(!isMk)("mk-hd2ks: --rollback and --go when the plugin is not running", () => {
+describe.skipIf(process.platform !== "linux")("mk-hd2ks: --rollback and --go when the plugin is not running", () => {
   it("--rollback with the plugin disabled reads the moves from data.db (read only) and then restores the previous build", { timeout: 90_000 }, () => {
     const r = rig({ plugin: "disabled" });
     const o = r.inst(["--rollback", "--previous-plugin", r.prev]);
@@ -274,7 +274,7 @@ exec ${real} "$@"
   });
 });
 
-describe.skipIf(!isMk)("mk-fg2io: a client-side bb plugin install error after the server did the work", () => {
+describe.skipIf(process.platform !== "linux")("mk-fg2io: a client-side bb plugin install error after the server did the work", () => {
   it("install exits nonzero after the server rebuilt dist and enabled the plugin: success with a warning, no failure, no rollback hint", { timeout: 90_000 }, () => {
     const r = rig({ install: "reset-after-enable" });
     const o = r.inst(["--go", "--commit", r.head]);
@@ -387,7 +387,7 @@ describe.skipIf(!isMk)("mk-fg2io: a client-side bb plugin install error after th
   });
 });
 
-describe.skipIf(!isMk)("mk-ed4z9: an install that leaves the plugin running is not enabled a second time", () => {
+describe.skipIf(process.platform !== "linux")("mk-ed4z9: an install that leaves the plugin running is not enabled a second time", () => {
   it("the redundant enable is what degrades the plugin: with a service that misses the stop window, --go must still finish and not call enable", { timeout: 120_000 }, () => {
     const r = rig({ install: "ok", runsOnInstall: true, reloadHangs: true });
     const o = r.inst(["--go", "--commit", r.head]);
