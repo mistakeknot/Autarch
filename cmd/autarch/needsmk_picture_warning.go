@@ -21,14 +21,16 @@ var localPicturePath = regexp.MustCompile(`(?i)[\pL\pN_~/\\+)-]\.(?:png|jpe?g|gi
 // references. URL evidence can supply context but does not embed a picture.
 func mentionsUnattachedPicture(title string, ask, move map[string]any) bool {
 	evidence, _ := ask["evidence"].(homeask.EvidenceList)
+	captionMentionsPicture := false
 	for _, item := range evidence {
 		if item.Image != nil || (item.Before != nil && item.Before.Image != nil) || (item.After != nil && item.After.Image != nil) {
 			return false
 		}
+		captionMentionsPicture = captionMentionsPicture || textMentionsPicture(item.Caption)
 	}
 
 	machine, _ := ask["machine"].(map[string]any)
-	if textMentionsPicture(title) || pictureInFields(ask, "subject", "question", "stopped", "recommendation", "steps") ||
+	if captionMentionsPicture || textMentionsPicture(title) || pictureInFields(ask, "subject", "question", "stopped", "recommendation", "steps") ||
 		pictureInFields(machine, "detail") || pictureInOptions(ask["options"], "label", "instruction") {
 		return true
 	}

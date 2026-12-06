@@ -96,6 +96,12 @@ func TestNeedsMkFileWarnsAboutUnattachedPictures(t *testing.T) {
 		{name: "metadata is outside prose", question: "Proceed?", askFields: `{"ask_key":"shot.png","project_root":"/fixture/shot.gif","group":{"key":"shot.webp","order":1}}`},
 		{name: "home path with text evidence", question: "Compare `~/pictures/capture.jpeg`?", evidence: link, warn: true},
 		{name: "link-only pair", question: "See ../before.gif", evidence: map[string]any{"before": link, "after": link}, warn: true},
+		{name: "local picture only in URL evidence captions", question: "Proceed?", askFields: `{"evidence":[{"caption":"Review ./capture.png","url":"https://example.org/notes"},{"caption":"Compare ./capture.gif","url":"https://example.org/diff"}]}`, warn: true},
+		{name: "local picture in URL pair caption", question: "Proceed?", evidence: map[string]any{"caption": "Compare ./before.gif", "before": link, "after": link}, warn: true},
+		{name: "image in later item suppresses caption warning", question: "Proceed?", askFields: fmt.Sprintf(`{"evidence":[{"caption":"Review ./capture.png","url":"https://example.org/notes"},{"caption":"Attached capture","image_path":%q}]}`, image)},
+		{name: "image in pair suppresses caption warning", question: "Proceed?", evidence: map[string]any{"caption": "Compare ./before.gif", "before": path, "after": link}},
+		{name: "ordinary URL evidence caption", question: "Proceed?", evidence: map[string]any{"caption": "Release notes", "url": "https://example.org/capture.png"}},
+		{name: "hosted picture in URL evidence caption", question: "Proceed?", evidence: map[string]any{"caption": "See https://example.org/capture.png", "url": link["url"]}},
 		{name: "explicit move", question: "Proceed?", move: contextMove, warn: true},
 		{name: "move only", move: contextMove, moveOnly: true, warn: true},
 		{name: "script argument", question: "Proceed?", move: `{"schema":"home-move/v1","kind":"script","script":{"path":"/fixture/report.sh","sha256":"` + strings.Repeat("a", 64) + `","args":["--input=/fixture/result.GIF"]}}`, warn: true},
@@ -174,8 +180,13 @@ func TestNeedsMkFileWarnsAboutUnattachedPictures(t *testing.T) {
 			root.SetErr(&stderr)
 			root.SetArgs(filingOwnerArgs(args))
 			err := root.Execute()
-			if got := strings.Contains(stderr.String(), "image_path"); got != tc.warn {
-				t.Errorf("want picture warning=%v, stderr=%q", tc.warn, &stderr)
+			const pictureWarning = "warning: card text mentions a local image path without image evidence. Attach the picture in --ask-file using evidence with a caption and image_path."
+			wantWarnings := 0
+			if tc.warn {
+				wantWarnings = 1
+			}
+			if got := strings.Count(stderr.String(), pictureWarning); got != wantWarnings {
+				t.Errorf("picture warnings = %d, want %d; stderr=%q", got, wantWarnings, &stderr)
 			}
 			if tc.refusedField != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.refusedField) || stub.creates != 0 || stdout.Len() != 0 {
