@@ -120,6 +120,10 @@ func TestNeedsMkFileWarnsAboutUnattachedPictures(t *testing.T) {
 		{name: "hosted URL with parentheses", question: "[remote](https://example.org/capture(1).png)"},
 		{name: "URL next to local link", question: "[remote](https://example.org/a.png)[local](shot.png)", warn: true},
 		{name: "local file URI with host", question: "Preview:file://localhost/fixture/shot.png", warn: true},
+		{name: "local file URI after em dash", question: "Preview—file://localhost/fixture/shot.png", warn: true},
+		{name: "local file URI after dotted word", question: "Preview.v2.FILE://localhost/fixture/shot.png", warn: true},
+		{name: "hosted URL after em dash", question: "Preview—https://example.org/shot.png"},
+		{name: "hosted URL after dotted word", question: "Preview.v2.https://example.org/shot.png"},
 		{name: "hosted read move", move: `{"schema":"home-move/v1","kind":"read","read":{"url":"https://example.org/view.jpeg"}}`, moveOnly: true},
 		{name: "ordinary ask", question: "Choose PNG, draft.png.txt or shot.png_backup?"},
 	} {
