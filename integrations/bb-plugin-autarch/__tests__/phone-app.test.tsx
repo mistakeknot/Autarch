@@ -44,6 +44,26 @@ afterEach(()=>{act(()=>root.unmount());host.remove();vi.useRealTimers();vi.unstu
 const mount=()=>act(async()=>{root.render(createElement(sdk.page!));});
 const click=async(selector:string)=>{const el=host.querySelector<HTMLElement>(selector);expect(el,selector).not.toBeNull();await act(async()=>el!.click());};
 const sent=()=>sdk.rpc.call.mock.calls.filter(([method])=>method==="pick");
+it.each([true, false])("opens the filed pull request and full head in the card (phone=%s)", async (phone) => {
+ const prTarget = { repo: "example/project", number: 24, head: "1234567890abcdef1234567890abcdef12345678" };
+ data.owed = [{ ...sample, ask: { ...sample.ask, pr_target: prTarget } }];
+ phoneWidth = phone;
+ await mount();
+ await click(phone ? "[data-inbox-row]" : '[data-queue-id="sample"]');
+ const card = host.querySelector('[data-decision="sample"]')!;
+ const link = card.querySelector<HTMLAnchorElement>('a[href="https://github.com/example/project/pull/24"]');
+ expect(link?.textContent).toBe("example/project#24");
+ expect(card.textContent).toContain(`Filed head ${prTarget.head}`);
+ expect(sent()).toHaveLength(0);
+});
+it("keeps the GitHub link in a legacy card without adding a filed head", async () => {
+ data.owed = [{ ...sample, ask: { ...sample.ask, question: "See https://github.com/example/project/pull/24" } }];
+ await mount();
+ await click("[data-inbox-row]");
+ const card = host.querySelector('[data-decision="sample"]')!;
+ expect(card.querySelector('a[href="https://github.com/example/project/pull/24"]')).not.toBeNull();
+ expect(card.textContent).not.toContain("Filed head");
+});
 it("phone app routes Now to the inbox, other sections to panels, and More back to Queue",async()=>{
  await mount();expect(host.querySelector("[data-mobile-inbox]")).not.toBeNull();
  await click('[data-queue-tab="later"]');expect(host.querySelector("[data-mobile-inbox]")).toBeNull();
