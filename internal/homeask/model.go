@@ -982,10 +982,9 @@ func scopeNode(a Ask) map[string]any {
 	return map[string]any{"project": a.Project, "project_root": a.ProjectRoot, "asker": a.Asker, "thread": a.Thread}
 }
 
-func bodyNode(a Ask) map[string]any {
+func decisionNode(a Ask) map[string]any {
 	node := map[string]any{
-		"v": a.V, "kind": a.Kind, "ask_key": a.AskKey, "subject": a.Subject, "question": a.Question,
-		"recommendation": a.Recommendation, "supersedes": a.Supersedes, "mention_of": a.MentionOf,
+		"kind": a.Kind, "question": a.Question, "recommendation": a.Recommendation, "supersedes": a.Supersedes,
 		"options": optionsNode(a.Options), "questions": questionsNode(a.Questions), "steps": stepsNode(a.Steps), "machine": machineNode(a.Machine, true),
 	}
 	if len(a.ReviewBy) > 0 {
@@ -994,6 +993,12 @@ func bodyNode(a Ask) map[string]any {
 	if len(a.PRTarget) > 0 {
 		node["pr_target"] = cardMetadataNode(a.PRTarget)
 	}
+	return node
+}
+
+func bodyNode(a Ask) map[string]any {
+	node := decisionNode(a)
+	node["v"], node["ask_key"], node["subject"], node["mention_of"] = a.V, a.AskKey, a.Subject, a.MentionOf
 	return node
 }
 
@@ -1037,21 +1042,8 @@ func Revision(a Ask) string {
 	if !ok {
 		return ""
 	}
-	opts := make([]any, 0, len(n.Options))
-	for _, o := range n.Options {
-		opts = append(opts, optionNode(o))
-	}
-	node := map[string]any{
-		"scope": scopeNode(n), "kind": n.Kind, "question": n.Question, "options": opts, "questions": questionsNode(n.Questions),
-		"recommendation": n.Recommendation, "supersedes": n.Supersedes,
-		"steps": stepsNode(n.Steps), "machine": machineNode(n.Machine, true),
-	}
-	if len(n.ReviewBy) > 0 {
-		node["review_by"] = cardMetadataNode(n.ReviewBy)
-	}
-	if len(n.PRTarget) > 0 {
-		node["pr_target"] = cardMetadataNode(n.PRTarget)
-	}
+	node := decisionNode(n)
+	node["scope"] = scopeNode(n)
 	return hashOf(node)
 }
 

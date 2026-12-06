@@ -1053,45 +1053,15 @@ func (f *CardFiler) hasUpdateTarget(ctx context.Context, r CardRequest, supersed
 	if key == "" {
 		return false, nil
 	}
-	encoded, _ := json.Marshal(key)
-	searchText := string(encoded[1 : len(encoded)-1])
-	cursor := ""
-	seen := map[string]bool{}
-	for page := 0; page < maxPages; page++ {
-		args := []string{"tasks", "list", "--status", searchStatuses, "--project", r.Project, "--search", searchText, "--limit", pageLimit, "--json"}
-		if cursor != "" {
-			args = append(args, "--cursor", cursor)
-		}
-		var rows struct {
-			Tasks      []taskRow
-			NextCursor *string
-		}
-		if err := f.call(ctx, "", &rows, args...); err != nil {
+	for card, err := range f.cardsWithAskKey(ctx, r.Project, key) {
+		if err != nil {
 			return false, err
 		}
-		for _, row := range rows.Tasks {
-			card, err := f.show(ctx, row.ID)
-			if errors.Is(err, errTaskGone) {
-				continue
-			}
-			if err != nil {
-				return false, err
-			}
-			parsed, err := ParseCard(card.Task.Description)
-			if err == nil && parsed.Ask["ask_key"] == key && card.Task.Status != "done" && card.Task.Status != "canceled" {
-				return true, nil
-			}
+		if card.Task.Status != "done" && card.Task.Status != "canceled" {
+			return true, nil
 		}
-		if rows.NextCursor == nil || *rows.NextCursor == "" {
-			return false, nil
-		}
-		cursor = *rows.NextCursor
-		if seen[cursor] {
-			return false, fmt.Errorf("%w: tasks cursor did not advance", ErrHomeDown)
-		}
-		seen[cursor] = true
 	}
-	return false, fmt.Errorf("%w: tasks search did not finish", ErrHomeDown)
+	return false, nil
 }
 
 // recordWrittenEdit stores the successful mutation before any later read can fail.

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"os"
 	"os/exec"
@@ -833,74 +834,116 @@ type found struct {
 	Comments  []Comment
 }
 
-// search is step 2.4: every tasks project, every page, exact key. It returns nil when no card
-// carries the key. Any failure is ErrHomeDown, so nothing is created on an incomplete read.
-// `bb tasks list` without --project searches every project in one call, so the cost of a search
-// is one bb process per page plus one per hit, however many projects exist.
-func (f *CardFiler) search(ctx context.Context, key string) (*found, error) {
-	exact := regexp.MustCompile(`(?m)^Request: ` + regexp.QuoteMeta(key) + `(?:[^A-Za-z0-9:_.-]|$)`)
-	var keep []*found
-	seen := map[string]bool{}
-	{
+// taskSearch walks all matching pages unless the caller returns early.
+// An absent project means every board, with BB_PROJECT_ID removed from the child.
+func (f *CardFiler) taskSearch(ctx context.Context, project *string, query string) iter.Seq2[taskRow, error] {
+	return func(yield func(taskRow, error) bool) {
+		args := []string{"tasks", "list", "--status", searchStatuses}
+		callEnv := unscopedEnv
+		cursorKind := "tasks search cursor"
+		if project != nil {
+			args = append(args, "--project", *project)
+			callEnv = cardEnv
+			cursorKind = "tasks cursor"
+		}
+		args = append(args, "--search", query, "--limit", pageLimit, "--json")
 		cursor := ""
-		seenCursor := map[string]bool{}
-		for page := 0; ; page++ {
-			if page >= maxPages {
-				return nil, fmt.Errorf("%w: tasks search did not finish", ErrHomeDown)
-			}
-			args := []string{"tasks", "list", "--status", searchStatuses, "--search", "Request: " + key, "--limit", pageLimit}
+		seen := map[string]bool{}
+		for range maxPages {
+			pageArgs := args
 			if cursor != "" {
-				args = append(args, "--cursor", cursor)
+				pageArgs = append(pageArgs, "--cursor", cursor)
 			}
-			args = append(args, "--json")
-			var res struct {
+			var page struct {
 				Tasks      []taskRow `json:"tasks"`
 				NextCursor *string   `json:"nextCursor"`
 			}
-			if err := f.callEnv(ctx, unscopedEnv(""), &res, args...); err != nil {
-				return nil, err
+			if err := f.callEnv(ctx, callEnv(""), &page, pageArgs...); err != nil {
+				yield(taskRow{}, err)
+				return
 			}
-			for _, t := range res.Tasks {
-				if seen[t.ID] {
-					continue
+			for _, row := range page.Tasks {
+				if !yield(row, nil) {
+					return
 				}
-				seen[t.ID] = true
-				s, err := f.show(ctx, t.ID)
-				if err != nil {
-					if errors.Is(err, errTaskGone) { // deleted between the list and the read
-						continue
-					}
-					return nil, err
-				}
-				rl, ok := requestOf(s.Task.Description)
-				if !ok || rl.Key != key {
-					if !ok && exact.MatchString(s.Task.Description) {
-						return nil, fmt.Errorf("%w: Request %s appears on unparseable card %s", ErrInvalid, key, t.ID)
-					}
-					continue
-				}
-				keep = append(keep, &found{ID: t.ID, ProjectID: s.Task.ProjectID, CreatedAt: s.Task.CreatedAt, Req: rl, Comments: s.Comments})
 			}
-			if res.NextCursor == nil || *res.NextCursor == "" {
-				break
+			if page.NextCursor == nil || *page.NextCursor == "" {
+				return
 			}
-			if seenCursor[*res.NextCursor] {
-				return nil, fmt.Errorf("%w: tasks search cursor did not advance", ErrHomeDown)
+			cursor = *page.NextCursor
+			if seen[cursor] {
+				yield(taskRow{}, fmt.Errorf("%w: %s did not advance", ErrHomeDown, cursorKind))
+				return
 			}
-			seenCursor[*res.NextCursor] = true
-			cursor = *res.NextCursor
+			seen[cursor] = true
+		}
+		yield(taskRow{}, fmt.Errorf("%w: tasks search did not finish", ErrHomeDown))
+	}
+}
+
+type cardCandidate struct {
+	shown
+	card Card
+}
+
+func (f *CardFiler) cardsWithAskKey(ctx context.Context, project, key string) iter.Seq2[cardCandidate, error] {
+	encoded, _ := json.Marshal(key)
+	searchText := string(encoded[1 : len(encoded)-1])
+	return func(yield func(cardCandidate, error) bool) {
+		for row, err := range f.taskSearch(ctx, &project, searchText) {
+			if err != nil {
+				yield(cardCandidate{}, err)
+				return
+			}
+			candidate, err := f.show(ctx, row.ID)
+			if errors.Is(err, errTaskGone) {
+				continue
+			}
+			if err != nil {
+				yield(cardCandidate{}, err)
+				return
+			}
+			card, err := ParseCard(candidate.Task.Description)
+			if err == nil && card.Ask["ask_key"] == key && !yield(cardCandidate{shown: candidate, card: card}, nil) {
+				return
+			}
 		}
 	}
-	if len(keep) == 0 {
-		return nil, nil
-	}
-	sort.Slice(keep, func(i, j int) bool {
-		if keep[i].CreatedAt != keep[j].CreatedAt {
-			return keep[i].CreatedAt < keep[j].CreatedAt
+}
+
+// search is step 2.4: every tasks project, every page, exact key. It returns nil when no card
+// carries the key. Any incomplete read fails so it cannot authorize a new card.
+func (f *CardFiler) search(ctx context.Context, key string) (*found, error) {
+	exact := regexp.MustCompile(`(?m)^Request: ` + regexp.QuoteMeta(key) + `(?:[^A-Za-z0-9:_.-]|$)`)
+	var earliest *found
+	seen := map[string]bool{}
+	for row, err := range f.taskSearch(ctx, nil, "Request: "+key) {
+		if err != nil {
+			return nil, err
 		}
-		return keep[i].ID < keep[j].ID
-	})
-	return keep[0], nil
+		if seen[row.ID] {
+			continue
+		}
+		seen[row.ID] = true
+		s, err := f.show(ctx, row.ID)
+		if errors.Is(err, errTaskGone) { // deleted between the list and the read
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		rl, ok := requestOf(s.Task.Description)
+		if !ok && exact.MatchString(s.Task.Description) {
+			return nil, fmt.Errorf("%w: Request %s appears on unparseable card %s", ErrInvalid, key, row.ID)
+		}
+		if !ok || rl.Key != key {
+			continue
+		}
+		if earliest == nil || s.Task.CreatedAt < earliest.CreatedAt || (s.Task.CreatedAt == earliest.CreatedAt && row.ID < earliest.ID) {
+			earliest = &found{ID: row.ID, ProjectID: s.Task.ProjectID, CreatedAt: s.Task.CreatedAt, Req: rl, Comments: s.Comments}
+		}
+	}
+	return earliest, nil
 }
 
 // locate returns the canonical card for the key, or nil when the Request was never filed.

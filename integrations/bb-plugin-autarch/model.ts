@@ -295,14 +295,15 @@ function parseExpectedOutcome(input: unknown): ExpectedOutcome {
 }
 
 /** Strictly decodes a parsed JSON request (unknown fields are refused) and returns it normalized. */
-export function parseAsk(input: unknown): Ask { return parseAskValue(input, true); }
+export function parseAsk(input: unknown): Ask { return parseAskValue(input, "new"); }
 
 /** Read an existing ask; legacy blockers can omit stopped. Present values remain validated. */
-export function parseExistingAsk(input: unknown): Ask { return parseAskValue(input, false); }
+export function parseExistingAsk(input: unknown): Ask { return parseAskValue(input, "existing"); }
 
-export function parseStoredCardAsk(input: unknown): Ask { return parseAskValue(input, false, true); }
+export function parseStoredCardAsk(input: unknown): Ask { return parseAskValue(input, "card"); }
 
-function parseAskValue(input: unknown, requireStopped: boolean, cardSource = false): Ask {
+function parseAskValue(input: unknown, source: "new" | "existing" | "card"): Ask {
+  const cardSource = source === "card";
   const o = obj(input, "ask");
   known(o, cardSource ? [...TOP_FIELDS, "review_by", "pr_target"] : TOP_FIELDS, "ask");
   const a: Record<string, unknown> = {};
@@ -369,7 +370,7 @@ function parseAskValue(input: unknown, requireStopped: boolean, cardSource = fal
     if (u !== "blocker") fail('invalid ask: urgency must be "blocker" when set');
     a.urgency = u;
   }
-  const stopped = validateStopped(o, requireStopped);
+  const stopped = validateStopped(o, source === "new");
   if (stopped !== undefined) a.stopped = stopped;
   if (o.steps !== undefined && o.steps !== null) {
     if (!Array.isArray(o.steps) || (o.steps as unknown[]).some((s) => typeof s !== "string")) fail("invalid ask: steps must be an array of strings");
@@ -684,8 +685,7 @@ function prune(v: Node): Node {
 
 function write(v: Node, exact = false): string {
   if (v === null || v === undefined) return "null";
-  if (typeof v === "boolean") return v ? "true" : "false";
-  if (typeof v === "number") return String(v);
+  if (typeof v === "boolean" || typeof v === "number") return String(v);
   if (typeof v === "string") return JSON.stringify(exact ? v : nfc(v));
   if (Array.isArray(v)) return `[${v.map(e => write(e, exact)).join(",")}]`;
   // Default string sort compares UTF-16 code units, which is the required key order.
@@ -729,20 +729,16 @@ const questionsNode = (qs?: Question[]): Node =>
   (qs ?? []).map((q) => ({ id: q.id, prompt: q.prompt, recommendation: q.recommendation ?? "", options: q.options.map((o) => ({ id: o.id, label: o.label, detail: o.detail ?? "" })) }));
 const machineNode = (m: Machine | undefined, withOwner: boolean): Node =>
   m ? (withOwner ? { class: m.class, detail: m.detail, owner_thread: m.owner_thread ?? "" } : { class: m.class, detail: m.detail }) : null;
-const scopeNode = (a: Ask): Node => ({ project: a.project, project_root: a.project_root, asker: a.asker, thread: a.thread ?? "" });
+const scopeNode = (a: Ask) => ({ project: a.project, project_root: a.project_root, asker: a.asker, thread: a.thread ?? "" });
 
-function bodyNode(a: Ask): { [k: string]: Node } {
+function decisionNode(a: Ask): Record<string, Node> {
   return {
-    v: a.v,
     kind: a.kind,
-    ...(a.review_by === undefined ? {} : { review_by: a.review_by }),
-    ...(a.pr_target === undefined ? {} : { pr_target: a.pr_target }),
-    ask_key: a.ask_key,
-    subject: a.subject,
+    review_by: a.review_by,
+    pr_target: a.pr_target,
     question: a.question,
     recommendation: a.recommendation,
     supersedes: a.supersedes,
-    mention_of: a.mention_of,
     options: optionsNode(a.options),
     questions: questionsNode(a.questions),
     steps: a.steps ?? [],
@@ -750,9 +746,13 @@ function bodyNode(a: Ask): { [k: string]: Node } {
   };
 }
 
+function bodyNode(a: Ask): Record<string, Node> {
+  return { ...decisionNode(a), v: a.v, ask_key: a.ask_key, subject: a.subject, mention_of: a.mention_of };
+}
+
 /** Canonical JSON of the whole normalized ask, request_id included. */
 export function normalizedJson(a: Ask): string {
-  return canon({ ...bodyNode(a), request_id: a.request_id, ...(scopeNode(a) as { [k: string]: Node }) });
+  return canon({ ...bodyNode(a), request_id: a.request_id, ...scopeNode(a) });
 }
 
 function identityOf(a: Ask): string {
@@ -776,20 +776,7 @@ export function identity(a: Ask): string {
 /** sha256 over the canonical decision including its scope. A pick carries the revision it saw. */
 export function revision(a: Ask): string {
   const n = tryNormalize(a);
-  if (!n) return "";
-  return sha({
-    scope: scopeNode(n),
-    kind: n.kind,
-    ...(n.review_by === undefined ? {} : { review_by: n.review_by }),
-    ...(n.pr_target === undefined ? {} : { pr_target: n.pr_target }),
-    question: n.question,
-    options: optionsNode(n.options),
-    questions: questionsNode(n.questions),
-    recommendation: n.recommendation,
-    supersedes: n.supersedes,
-    steps: n.steps ?? [],
-    machine: machineNode(n.machine, true),
-  });
+  return n ? sha({ ...decisionNode(n), scope: scopeNode(n) }) : "";
 }
 
 /** P-11 semantic key; empty when the ask has no subject. The scope is deliberately absent. */
