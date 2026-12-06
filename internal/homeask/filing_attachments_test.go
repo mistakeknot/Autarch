@@ -2,6 +2,7 @@ package homeask
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,7 +22,7 @@ func TestLargeAttachmentHashUsesBoundedMemory(t *testing.T) {
 	file.Close()
 	f := &CardFiler{Run: func(_ context.Context, _ []string, args ...string) BBResult {
 		if args[2] == "list" {
-			return okRes(map[string]any{"attachments": []any{}})
+			return okRes(map[string]any{"task": map[string]string{"id": "card", "key": "ONE-1"}, "attachments": []any{}})
 		}
 		return okRes(map[string]any{})
 	}}
@@ -47,8 +48,14 @@ func TestAttachmentReplayAfterLostUploadAnswer(t *testing.T) {
 	f := &CardFiler{Run: func(_ context.Context, _ []string, args ...string) BBResult {
 		switch strings.Join(args[:3], " ") {
 		case "tasks attachment list":
-			return okRes(map[string]any{"attachments": []any{map[string]any{"fileName": stored}}})
+			return okRes(map[string]any{
+				"task":        map[string]string{"id": "card", "key": "ONE-1"},
+				"attachments": []any{map[string]any{"fileName": stored}},
+			})
 		case "tasks attachment add":
+			if args[3] != "ONE-1" {
+				t.Fatalf("add must use the listed task key: %v", args)
+			}
 			uploads++
 			stored = argFlag(args, "--name")
 			return BBResult{Code: 1}
@@ -75,5 +82,36 @@ func TestForeignReplayCannotAttach(t *testing.T) {
 	_, err := f.replay(context.Background(), r, &found{ID: "card", Comments: []Comment{{Kind: "agent", ThreadID: "thr_foreign", CreatedAt: "1", ID: "1"}}})
 	if err == nil || len(bb.calls) != 0 {
 		t.Fatalf("err=%v calls=%v", err, bb.calls)
+	}
+}
+
+func TestAttachmentListMustIdentifyUploadTarget(t *testing.T) {
+	const id = "01M94W13TMVFA02DBJFJARD1JN"
+	p := filepath.Join(t.TempDir(), "proof.png")
+	if err := os.WriteFile(p, []byte("image"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, listedID, listedKey string
+	}{
+		{"missing key", id, ""},
+		{"comment address as key", id, "01M94W8W5ZMB6XNZNC2YEA3GB4"},
+		{"wrong task", "01M94W8W5ZMB6XNZNC2YEA3GB4", "ONE-42"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &CardFiler{Run: func(_ context.Context, _ []string, args ...string) BBResult {
+				if args[2] != "list" || args[3] != id {
+					t.Fatalf("unexpected call %v", args)
+				}
+				return okRes(map[string]any{
+					"task":        map[string]string{"id": tc.listedID, "key": tc.listedKey},
+					"attachments": []any{},
+				})
+			}}
+			err := f.ensureAttachments(context.Background(), CardRequest{Attachments: []string{p}}, id)
+			if !errors.Is(err, ErrOutcomeUnknown) {
+				t.Fatalf("expected retryable filing error, got %v", err)
+			}
+		})
 	}
 }
