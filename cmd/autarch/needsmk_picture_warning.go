@@ -11,7 +11,7 @@ import (
 // Strip hosted URLs before looking for filenames, including paths in their
 // queries and fragments. A balanced pair of parentheses can be part of the
 // URL, but a Markdown link's closing delimiter ends the match.
-var pictureURL = regexp.MustCompile("(?i)(?:^|[\\s\\pZ(<\\[=<>\"'`*_:,;!?|])(?:[a-z][a-z0-9+.-]*:)?//[^/\\s\\pZ()<>\"'`|](?:[^\\s\\pZ()<>\"'`|]|\\([^\\s\\pZ()<>\"'`|]*\\))*")
+var pictureURL = regexp.MustCompile("(?i)(?:^|[\\s\\pZ(<\\[=<>\"'`*_:,;!?|—])(?:[a-z][a-z0-9+.-]*:)?//[^/\\s\\pZ()<>\"'`|](?:[^\\s\\pZ()<>\"'`|]|\\([^\\s\\pZ()<>\"'`|]*\\))*")
 
 const pictureBoundary = "(?:$|[\\s\\pZ)\\]}>\"'`,;:!?*|#])"
 
@@ -74,7 +74,8 @@ func textMentionsPicture(value any) bool {
 			scheme = strings.TrimLeftFunc(scheme, func(r rune) bool {
 				return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
 			})
-			if strings.EqualFold(scheme, "file:") {
+			// The scheme pattern can absorb dotted prose before file://.
+			if dot := strings.LastIndexByte(scheme, '.'); strings.EqualFold(scheme[dot+1:], "file:") {
 				return match
 			}
 			return " "
