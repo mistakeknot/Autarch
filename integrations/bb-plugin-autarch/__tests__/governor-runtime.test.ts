@@ -65,13 +65,13 @@ it("publishes a JSON-clean full shadow decision through wireGovernor with a read
 
 it("reads a Citadel pick by the card task's decision id", async () => {
   const db = new Database(":memory:");
-  db.exec(`CREATE TABLE cards(task_id TEXT,card_key TEXT); CREATE TABLE picks(decision_id TEXT,option_id TEXT,"by" TEXT,surface TEXT); INSERT INTO cards VALUES('task','CARD'); INSERT INTO picks VALUES('card-task-g1','a','mk','home');`);
+  db.exec(`CREATE TABLE cards(task_id TEXT,card_key TEXT); CREATE TABLE picks(decision_id TEXT,pick_id TEXT,option_id TEXT,"by" TEXT,surface TEXT); CREATE TABLE relay_picks(pick_id TEXT); INSERT INTO cards VALUES('task','CARD'); INSERT INTO picks VALUES('card-task-g1','p1','a','mk','home');`);
   expect(homeAnswer(db, "CARD")).toBe("a"); db.prepare("UPDATE picks SET option_id='b'").run(); expect(homeAnswer(db, "CARD")).toBe("b");
   expect(homeAnswer(db, "missing")).toBeNull(); db.close();
 });
 it("rejects delegated, automatic and CLI picks for protected work", () => {
   const db = new Database(":memory:");
-  db.exec(`CREATE TABLE cards(task_id TEXT,card_key TEXT); CREATE TABLE picks(decision_id TEXT,option_id TEXT,"by" TEXT,surface TEXT); INSERT INTO cards VALUES('task','CARD'); INSERT INTO picks VALUES('card-task-g1','a','mk','home');`);
+  db.exec(`CREATE TABLE cards(task_id TEXT,card_key TEXT); CREATE TABLE picks(decision_id TEXT,pick_id TEXT,option_id TEXT,"by" TEXT,surface TEXT); CREATE TABLE relay_picks(pick_id TEXT); INSERT INTO cards VALUES('task','CARD'); INSERT INTO picks VALUES('card-task-g1','p1','a','mk','home');`);
   for (const by of ["vizier", "auto", "agent", ""]) {
     db.prepare(`UPDATE picks SET "by"=?`).run(by); expect(homeAnswer(db, "CARD")).toBeNull();
   }

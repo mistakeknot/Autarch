@@ -50,6 +50,16 @@ function reminderWriteAllowed(use: ReturnType<typeof fsWriteUses>[number]): bool
   if (use.api === "rmdirSync") return a[0] === "this.spoolPath(parent,temp)";
   return false;
 }
+// relaysig.ts verifies a relayed pick: it opens the root-owned trust file O_RDONLY | O_NOFOLLOW and writes the
+// signature it was handed into one fresh mkdtemp directory (0600) that it removes afterwards, because
+// ssh-keygen -Y verify reads the signature from a file. No other path is written (bead mk-sla01.16).
+function relaysigWriteAllowed(use: ReturnType<typeof fsWriteUses>[number]): boolean {
+  const a = use.args?.map(s => s.replace(/\s/g, "")) ?? [];
+  if (use.api === "mkdtempSync") return a.join(",") === 'join(tmpdir(),"relay-sig-")';
+  if (use.api === "writeFileSync") return a.join(",") === "sigPath,signature,{mode:0o600}";
+  if (use.api === "rmSync") return a.join(",") === "dir,{recursive:true,force:true}";
+  return false;
+}
 const RDONLY_PLUS_FSYNC = new Set(["backup.ts"]);
 // settled.ts reads one coordinator's settled-for-mk.md O_RDONLY | O_NOFOLLOW and writes nothing.
 // docread.ts is the document reader: it opens one allowlisted file O_RDONLY | O_NOFOLLOW and writes nothing.
@@ -68,6 +78,7 @@ describe("fs write scope (plan Task 2.7)", () => {
       for (const u of [...fsWriteUses(sf, name === "governor-runtime.ts" ? ["disk"] : name === "governor.ts" ? ["fs"] : [], governor), ...atomicJsonUses(sf)]) {
         if (governor && governorWriteAllowed(u, name)) continue;
         if (name === "followthrough-reminder.ts" && reminderWriteAllowed(u)) continue;
+        if (name === "relaysig.ts" && (relaysigWriteAllowed(u) || (isOpener(u.api) && readOnlyFlags(u.flags)))) continue;
         const okRead = isOpener(u.api) && readOnlyFlags(u.flags);
         if (RDONLY_PLUS_FSYNC.has(name) && (okRead || isFdOnly(u.api))) continue;
         if (RDONLY_ONLY.has(name) && okRead) continue;
@@ -88,6 +99,7 @@ describe("fs write scope (plan Task 2.7)", () => {
     expect(uses("evidencestore.ts")).toEqual(["openSync"]);
     expect(uses("script-receipts.ts")).toEqual(["open", "open", "open"]);
     expect(uses("trigger.ts")).toEqual(["openSync"]);
+    expect(uses("relaysig.ts")).toEqual(expect.arrayContaining(["openSync", "mkdtempSync", "writeFileSync", "rmSync"]));
     expect(uses("followthrough-reminder.ts")).toEqual(expect.arrayContaining(["openSync", "mkdirSync", "writeSync", "renameSync", "unlinkSync", "fsyncSync"]));
     // Pilot configuration is shared with the filer, not plugin-owned. Metrics use
     // Store's SQLite events; this module stays a filesystem reader (bead mk-bzi8s.12).

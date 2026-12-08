@@ -1,0 +1,225 @@
+// Signed relay picks, step two: what does the signed payload ask for, and is it still true? (bead mk-sla01.16)
+//
+// The Mac signs one canonical payload. This module trusts nothing in it until the signature has been verified over the
+// exact bytes received, then re-checks every claim against live state: the card's current decision, its revision, the
+// option on the card, the signing time, and whether the pick id was ever used. It records the pick through the same
+// Service.pick path the browser uses, with surface "claude-code", so every reader, wake and Bring back works unchanged.
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { readStoredAsk } from "./askbody.js";
+import { ANSWERS_OPTION_ID, OTHER_MAX, OTHER_OPTION_ID, type Service } from "./service.js";
+import { isOwnWordsForm } from "./ownwords.js";
+import type { RelayEvidence } from "./store.js";
+import { PAYLOAD_MAX_BYTES, SIGNATURE_MAX_BYTES, verifyRelaySignature, RELAY_IDENTITY, RELAY_NAMESPACE, type VerifyOptions } from "./relaysig.js";
+
+export const SIGNED_AT_MAX_AGE_MS = 10 * 60_000;
+export const SIGNED_AT_MAX_SKEW_MS = 60_000;
+
+export type RelayEnvelope = { payload_b64: string; signature_b64: string };
+export type RelayOutcome =
+  | { ok: true; decision_id: string; option_id: string; pick_id: string; card_key: string; signer_fingerprint: string }
+  | { ok: false; status: number; error: string };
+
+export interface RelayDeps {
+  svc: Service;
+  verify?: VerifyOptions;
+  /** Epoch milliseconds; tests move it. */
+  now?: () => number;
+}
+
+const refuse = (status: number, error: string): RelayOutcome => ({ ok: false, status, error });
+
+/** Strict base64: the standard alphabet, padded, no whitespace. Anything else is refused rather than repaired. */
+function decode64(s: unknown, max: number): Buffer | null {
+  if (typeof s !== "string" || s.length === 0 || s.length > Math.ceil(max / 3) * 4 + 4) return null;
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(s)) return null;
+  const b = Buffer.from(s, "base64");
+  return b.length > 0 && b.length <= max && b.toString("base64") === s ? b : null;
+}
+
+/** JSON with sorted keys and no whitespace: the one form a signed payload may take. */
+export function canonicalJson(v: unknown): string {
+  if (v === null || typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  const o = v as Record<string, unknown>;
+  return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(",")}}`;
+}
+
+/** True when any object in the JSON text repeats a key. JSON.parse keeps the last one, so a signature could cover a value the reader never sees. */
+function hasDuplicateKeys(text: string): boolean {
+  let i = 0;
+  const ws = () => { while (i < text.length && " \t\n\r".includes(text[i]!)) i++; };
+  const str = (): string => {
+    const start = i++;
+    while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
+    i++;
+    return JSON.parse(text.slice(start, i)) as string;
+  };
+  const value = (): boolean => {
+    ws();
+    const c = text[i];
+    if (c === "{") {
+      i++; ws();
+      const seen = new Set<string>();
+      if (text[i] === "}") { i++; return false; }
+      for (;;) {
+        ws();
+        const k = str();
+        if (seen.has(k)) return true;
+        seen.add(k);
+        ws(); i++; // the colon
+        if (value()) return true;
+        ws();
+        if (text[i++] === "}") return false;
+      }
+    }
+    if (c === "[") {
+      i++; ws();
+      if (text[i] === "]") { i++; return false; }
+      for (;;) {
+        if (value()) return true;
+        ws();
+        if (text[i++] === "]") return false;
+      }
+    }
+    if (c === '"') { str(); return false; }
+    while (i < text.length && !",]} \t\n\r".includes(text[i]!)) i++;
+    return false;
+  };
+  try { return value(); } catch { return true; }
+}
+
+const word = (max: number) => z.string().min(1).max(max).regex(/^[\x21-\x7e]+$/);
+const PayloadSchema = z.object({
+  v: z.literal(1),
+  key: word(64),
+  decision_id: word(128),
+  option_id: word(128),
+  revision: word(128),
+  pick_id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+  reason: z.string().max(OTHER_MAX).nullable(),
+  answers: z.record(z.string().min(1).max(128), z.string().min(1).max(128)).nullable(),
+  session_id: z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/),
+  host: z.string().min(1).max(255).regex(/^[A-Za-z0-9._-]+$/),
+  signed_at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/),
+}).strict();
+export type RelayPayload = z.infer<typeof PayloadSchema>;
+
+interface CardRow { task_id: string; card_key: string }
+
+/** The one open decision of a card key, or why there is not exactly one. */
+function openDecision(svc: Service, key: string): { ok: true; card: CardRow; d: Record<string, unknown> } | { ok: false; status: number; error: string } {
+  const cards = svc.store.db.prepare("SELECT task_id, card_key FROM cards WHERE card_key = ? AND deleted_at IS NULL").all(key) as CardRow[];
+  if (cards.length === 0) return { ok: false, status: 404, error: `no card ${JSON.stringify(key)}` };
+  if (cards.length > 1) return { ok: false, status: 409, error: `card key ${JSON.stringify(key)} is not unique` };
+  const card = cards[0]!;
+  const rows = svc.store.db.prepare(
+    `SELECT d.* FROM decisions d WHERE d.source = 'card' AND d.task_id = ? AND d.withdrawn_at IS NULL AND d.resolved_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM decisions r WHERE r.supersedes = d.id)
+       AND NOT EXISTS (SELECT 1 FROM picks k WHERE k.decision_id = d.id)`,
+  ).all(card.task_id) as Record<string, unknown>[];
+  if (rows.length === 0) return { ok: false, status: 409, error: `card ${key} has no open decision` };
+  if (rows.length > 1) return { ok: false, status: 409, error: `card ${key} has more than one open decision` };
+  return { ok: true, card, d: rows[0]! };
+}
+
+export interface RelayCardView {
+  key: string;
+  decision_id: string;
+  revision: string;
+  question: string;
+  options: { id: string; label: string }[];
+  questions: { id: string; prompt: string; options: { id: string; label: string }[]; recommendation?: string }[];
+}
+
+/** What the Mac reads before it signs: the live decision, revision and options of a card. Read-only, and it grants nothing. */
+export function relayCardView(svc: Service, key: string): { ok: true; view: RelayCardView } | { ok: false; status: number; error: string } {
+  if (!svc.ready()) return { ok: false, status: 503, error: "home is not ready" };
+  const found = openDecision(svc, key);
+  if (!found.ok) return found;
+  const ask = readStoredAsk(String(found.d.body_json), "card");
+  if (!ask) return { ok: false, status: 409, error: `card ${key} has an unreadable ask` };
+  return {
+    ok: true,
+    view: {
+      key,
+      decision_id: String(found.d.id),
+      revision: String(found.d.revision),
+      question: ask.question,
+      options: (ask.options ?? []).flatMap((o) => (o.id === undefined ? [] : [{ id: o.id, label: o.label }])),
+      questions: (ask.questions ?? []).map((q) => ({
+        id: q.id, prompt: q.prompt, options: q.options.map((o) => ({ id: o.id, label: o.label })),
+        ...(q.recommendation !== undefined ? { recommendation: q.recommendation } : {}),
+      })),
+    },
+  };
+}
+
+export async function relayPick(env: unknown, deps: RelayDeps): Promise<RelayOutcome> {
+  const { svc } = deps;
+  if (!svc.ready()) return refuse(503, "home is not ready");
+  const e = env as Partial<RelayEnvelope> | null;
+  const payload = decode64(e?.payload_b64, PAYLOAD_MAX_BYTES);
+  const sig = decode64(e?.signature_b64, SIGNATURE_MAX_BYTES);
+  if (!payload || !sig) return refuse(400, "the request is not a signed pick: payload and signature must be base64");
+
+  // 1. Whose bytes are these? Nothing below runs on unverified bytes.
+  const v = await verifyRelaySignature(payload, sig, deps.verify);
+  if (!v.ok) return refuse(v.status, v.error);
+
+  // 2. What do the verified bytes say? One canonical form only.
+  let text: string;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(payload); } catch { return refuse(400, "payload is not UTF-8"); }
+  if (hasDuplicateKeys(text)) return refuse(400, "payload repeats a key");
+  let raw: unknown;
+  try { raw = JSON.parse(text); } catch { return refuse(400, "payload is not JSON"); }
+  const parsed = PayloadSchema.safeParse(raw);
+  if (!parsed.success) return refuse(400, `payload refused: ${parsed.error.issues[0]?.path.join(".") || "shape"}`);
+  const p = parsed.data;
+  if (canonicalJson(p) !== text) return refuse(400, "payload is not in canonical form");
+
+  // 3. Is it fresh? The window is part of the signed claim, so a captured pick cannot be played later.
+  const now = deps.now?.() ?? Date.parse(svc.time());
+  const signedAt = Date.parse(p.signed_at);
+  if (!Number.isFinite(signedAt) || new Date(signedAt).toISOString().slice(0, 19) + "Z" !== p.signed_at) return refuse(400, "signed_at is not a UTC time");
+  if (signedAt - now > SIGNED_AT_MAX_SKEW_MS) return refuse(403, "signed_at is in the future");
+  if (now - signedAt > SIGNED_AT_MAX_AGE_MS) return refuse(403, "signed_at is more than 10 minutes old");
+
+  // 4. Has this pick id been used? Only a recorded pick counts: a refused attempt leaves the id free.
+  if (svc.store.pickByPickId(p.pick_id)) return refuse(409, "replay: this pick id was already used");
+
+  // 5. Is it still about the live decision?
+  const found = openDecision(svc, p.key);
+  if (!found.ok) return refuse(found.status, found.error);
+  const { d, card } = found;
+  const decisionId = String(d.id);
+  if (decisionId !== p.decision_id) return refuse(409, "the card now has a different decision; read it again");
+  if (String(d.revision) !== p.revision) return refuse(409, "revision differs: the card changed after it was read; read it again");
+
+  // 6. Is the option on the card? Virtual options (own words, steps) are never relayed.
+  const ask = readStoredAsk(String(d.body_json), "card");
+  if (!ask) return refuse(409, "the card's ask is unreadable");
+  if (isOwnWordsForm(p.option_id) || (p.option_id === OTHER_OPTION_ID && !ask.options?.some((o) => o.id === OTHER_OPTION_ID))) return refuse(400, "a relayed pick cannot be an answer in your own words; use the browser");
+  const multi = p.option_id === ANSWERS_OPTION_ID && (ask.questions?.length ?? 0) > 0 && !ask.options?.some((o) => o.id === ANSWERS_OPTION_ID);
+  if (multi) {
+    if (p.answers === null) return refuse(400, "answers are required: one option for every question");
+  } else {
+    if (!ask.options?.some((o) => o.id === p.option_id)) return refuse(400, `option ${JSON.stringify(p.option_id)} is not on card ${p.key}`);
+    if (p.answers !== null) return refuse(400, "answers go only with a multi-pick ask");
+  }
+
+  const relay: RelayEvidence = {
+    card_key: card.card_key, signer_fingerprint: v.fingerprint, signer_identity: RELAY_IDENTITY, namespace: RELAY_NAMESPACE,
+    session_id: p.session_id, host: p.host, signed_at: p.signed_at, verified_at: new Date(now).toISOString(),
+    payload_sha256: createHash("sha256").update(payload).digest("hex"),
+    payload_b64: payload.toString("base64"), signature_b64: sig.toString("base64"),
+    trust_path: v.trust_path, trust_sha256: v.trust_sha256,
+  };
+  const reason = p.reason === null || p.reason === "" ? undefined : p.reason;
+  const r = await svc.withValidatedPick(decisionId, (guard) =>
+    svc.pick(decisionId, p.option_id, p.revision, p.pick_id, "mk", "claude-code", reason, guard, undefined, p.answers ?? undefined, guard, relay));
+  if (!r.ok) return refuse(r.status, r.error);
+  // 200 means an identical retry of a pick that is already recorded: for a relay that is a replay, never a second success.
+  if (r.status === 200) return refuse(409, "replay: this pick id was already used");
+  return { ok: true, decision_id: decisionId, option_id: p.option_id, pick_id: p.pick_id, card_key: card.card_key, signer_fingerprint: v.fingerprint };
+}

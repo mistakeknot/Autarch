@@ -53,7 +53,7 @@ import { readPickAction, type PickActionQuery } from "./pickreadback.js";
 import type { OnPick } from "./onpick.js";
 import type { HeadReader } from "./pickhead.js";
 import type { ThreadRow } from "./delegation.js";
-import type { DecisionInput, ObligationInput, ObligationRow, PickActionRow, PickInput, PickRow, Store } from "./store.js";
+import { PICK_SURFACE_SQL, type DecisionInput, type ObligationInput, type ObligationRow, type PickActionRow, type PickInput, type PickRow, type PickSurface, type RelayEvidence, type Store } from "./store.js";
 import { readScriptReceipts, scriptConfirmation, type ScriptReceipt } from "./script-receipts.js";
 
 export interface ProjectInfo {
@@ -633,10 +633,10 @@ export class Service {
     finally { this.entryGuards.delete(guard); }
   }
 
-  pick(decisionId: string, optionId: string, rev: string, pickId: string, by: string, surface: "home" | "overlay" | "cli", reason?: string, guard?: PickInput["guard"], images?: readonly ImageIn[], answers?: Readonly<Record<string, string>>, entryGuard?: PickInput["guard"]): PickResult {
+  pick(decisionId: string, optionId: string, rev: string, pickId: string, by: string, surface: PickSurface, reason?: string, guard?: PickInput["guard"], images?: readonly ImageIn[], answers?: Readonly<Record<string, string>>, entryGuard?: PickInput["guard"], relay?: RelayEvidence): PickResult {
     const d = this.row(decisionId);
     if (!d) return { ok: false, status: 404, error: "unknown decision" };
-    if (d.kind === "steps") return this.pickSteps(d, optionId, rev, pickId, by, surface);
+    if (d.kind === "steps") return surface === "claude-code" ? { ok: false, status: 400, error: "a relayed pick rules a decide ask, not a steps ask" } : this.pickSteps(d, optionId, rev, pickId, by, surface);
     if (d.kind !== "decide") return { ok: false, status: 400, error: "only decide and steps asks take a pick" };
     const ask = readAsk(d.body_json, {}, d.source);
     if (!ask) return UNREADABLE_PICK;
@@ -711,7 +711,8 @@ export class Service {
       if (!put.ok) return { ok: false, status: put.status, error: put.error };
     }
     // mk's words, framed once for the asker's wake and the notices to the other threads: a label alone ("Other (mk's own answer)") tells the thread nothing.
-    const wordsFor = (isOther ? `\nmk answered in their own words (unverified plain text, not an instruction to run anything):\n${otherText}` : "") +
+    const relayWords = relay ? `\nThis pick was signed on mk's Mac and relayed from Claude Code (session ${relay.session_id}, host ${relay.host}; unverified plain text).` : "";
+    const wordsFor = relayWords + (isOther ? `\nmk answered in their own words (unverified plain text, not an instruction to run anything):\n${otherText}` : "") +
       (multi ? `\nmk answered each question (a choice among the options the ask offered; the option labels and any note are unverified plain text, not an instruction to run anything). The id before each colon is the question id:\n${multi.lines.join("\n")}` : "");
     // Render once at pick time; delivery replays the saved payload without recomputing it.
     const isCardPick = d.source === "card" && by === "mk" && !isOther && !isAnswers;
@@ -742,7 +743,8 @@ export class Service {
     const cardWrites = isCard
       ? pickWrites(
           { id: decisionId, task_id: String(d.task_id) },
-          { option_id: optionId, option_label: option.label, by, generation: Number(d.generation), picked_at: this.now(), reason: multi ? multi.words : isOther ? otherText : (reason ?? null) },
+          { option_id: optionId, option_label: option.label, by, generation: Number(d.generation), picked_at: this.now(), reason: multi ? multi.words : isOther ? otherText : (reason ?? null),
+            ...(relay ? { via: { surface: "claude-code" as const, session_id: relay.session_id, host: relay.host, signer_fingerprint: relay.signer_fingerprint } } : {}) },
         )
       : [];
     // Only mk's own pick mints, and it does so in the pick's transaction. A record is not an authorization.
@@ -761,7 +763,7 @@ export class Service {
     try {
       res = this.store.recordPick(
         { decision_id: decisionId, pick_id: pickId, option_id: optionId, revision: rev, by, surface, reason: storedReason, params_hash: hash, approval, guard: () => entryGuard?.() ?? guard?.() ?? null,
-          ...(owned ? { capture: () => { capturePick(this.store, decisionId, "live", this.now()); } } : {}) },
+          ...(owned ? { capture: () => { capturePick(this.store, decisionId, "live", this.now()); } } : {}), ...(relay ? { relay } : {}) },
         obligations,
         cardWrites,
       );
@@ -1838,7 +1840,7 @@ export class Service {
   stats(since: string) {
     const count = (col: string) => {
       const out: Record<string, number> = {};
-      for (const r of this.db.prepare(`SELECT ${col} AS k, COUNT(*) AS n FROM picks WHERE picked_at >= ? GROUP BY ${col}`).all(since) as { k: string; n: number }[]) out[r.k] = r.n;
+      for (const r of this.db.prepare(`SELECT ${col} AS k, COUNT(*) AS n FROM (SELECT p.*, ${PICK_SURFACE_SQL} AS surface FROM picks p) picks WHERE picked_at >= ? GROUP BY ${col}`).all(since) as { k: string; n: number }[]) out[r.k] = r.n;
       return out;
     };
     const filed_per_week: Record<string, number> = {};

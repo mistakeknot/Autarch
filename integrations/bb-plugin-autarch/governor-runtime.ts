@@ -55,7 +55,7 @@ export async function timerActive(runFile: Exec): Promise<boolean> {
   return false;
 }
 export function homeAnswer(db: Database.Database, key: string): "a" | "b" | null {
-  const row = db.prepare(`SELECT p.option_id FROM cards c JOIN picks p ON p.decision_id = 'card-' || c.task_id || '-g1' WHERE c.card_key = ? AND p."by" = 'mk' AND p.surface IN ('home','overlay')`).get(key) as { option_id: string } | undefined;
+  const row = db.prepare(`SELECT p.option_id FROM cards c JOIN picks p ON p.decision_id = 'card-' || c.task_id || '-g1' WHERE c.card_key = ? AND p."by" = 'mk' AND (p.surface IN ('home','overlay') OR EXISTS (SELECT 1 FROM relay_picks rp WHERE rp.pick_id = p.pick_id))`).get(key) as { option_id: string } | undefined;
   return row?.option_id === "a" || row?.option_id === "b" ? row.option_id : null;
 }
 export async function fileProtectedCard(cfg: Config, level: number, pace: number | null, renewal: number, vizier: string, runFile: Exec, disk: AtomicFS, env: NodeJS.ProcessEnv = process.env): Promise<string> {

@@ -58,6 +58,7 @@ import { sdkAdapter, WakeLoop, type ThreadsLike, type WakeSdk } from "./wakes.js
 // Keep this import beside that store's existing wiring.
 
 import { readEvidence } from "./evidencestore.js";
+import { relayPick } from "./relaypick.js";
 
 // Both schemas run at the wire boundary. Handler input/output are inferred
 // from the shared contract; app.tsx imports only its type.
@@ -290,6 +291,7 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
       catchup: lazy((p) => p.catchup),
       waiting: () => waitingNow(need().svc, need().dele, need().catchup),
       rule: (id, option, reason, ctx) => need().dele.ruleResolved(id, option, reason, ctx),
+      relayPick: (envelope) => relayPick(envelope, { svc: need().svc }),
       handoff: (to, ctx) => need().dele.handoff(to, ctx),
       bind: async (ref, home, by) => {
         const t = await resolveTasksProject(ref);

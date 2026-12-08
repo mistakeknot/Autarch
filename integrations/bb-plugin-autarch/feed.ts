@@ -10,6 +10,8 @@ export interface FeedLine {
   by: string;
   project: string;
   status: "effective" | "void";
+  /** Set when mk's signed pick was relayed from Claude Code; absent for the browser. */
+  via?: "claude-code";
   supersedes?: string;
   /** For a void line: the replacement at the end of the chain, awaiting mk. */
   tip?: string;
@@ -46,7 +48,7 @@ export function clipLabel(label: string): string {
 export function renderLine(l: FeedLine): string {
   if (l.status === "void") return `void ${l.decision}: overridden, awaiting mk (${l.tip ?? ""})`;
   const at = `${l.picked_at.slice(0, 16)}Z`;
-  return `ruled ${at} "${clipLabel(l.label)}" (${l.decision})${l.by === "vizier" ? " [vizier]" : l.by === "auto" ? " [auto]" : ""}${
+  return `ruled ${at} "${clipLabel(l.label)}" (${l.decision})${l.by === "vizier" ? " [vizier]" : l.by === "auto" ? " [auto]" : ""}${l.via ? " [via Claude Code]" : ""}${
     l.supersedes ? `, supersedes ${l.supersedes}` : ""
   }`;
 }
@@ -80,6 +82,7 @@ interface Row {
   by: string;
   picked_at: string;
   replaced: number;
+  relayed: number;
 }
 
 function labelOf(body: string, optionId: string): string {
@@ -114,7 +117,8 @@ const OWN_MATCH = `(d.thread = @thread
 
 export function buildFeed(db: Database.Database, project: string, thread: string, nowMs: number): Feed {
   const sel = `SELECT d.id, d.project, d.thread, d.supersedes, d.body_json, k.option_id, k."by" AS by, k.picked_at,
-       EXISTS (SELECT 1 FROM decisions r WHERE r.supersedes = d.id) AS replaced
+       EXISTS (SELECT 1 FROM decisions r WHERE r.supersedes = d.id) AS replaced,
+       EXISTS (SELECT 1 FROM relay_picks rp WHERE rp.pick_id = k.pick_id) AS relayed
      FROM picks k JOIN decisions d ON d.id = k.decision_id
      WHERE d.project = @project AND k.picked_at >= @since`;
   const order = " ORDER BY k.picked_at DESC, d.id ASC LIMIT 400";
@@ -127,7 +131,7 @@ export function buildFeed(db: Database.Database, project: string, thread: string
     .all({ project, thread, since: iso(nowMs - OWN_DAYS * DAY) }) as Row[];
   const own: FeedLine[] = [];
   for (const r of mine) {
-    const base = { decision: r.id, label: clipLabel(labelOf(r.body_json, r.option_id)), picked_at: r.picked_at, by: r.by, project: r.project };
+    const base = { decision: r.id, label: clipLabel(labelOf(r.body_json, r.option_id)), picked_at: r.picked_at, by: r.by, project: r.project, ...(r.relayed ? { via: "claude-code" as const } : {}) };
     if (!r.replaced) {
       own.push({ ...base, status: "effective", ...(r.supersedes ? { supersedes: r.supersedes } : {}) });
       continue;
@@ -147,6 +151,7 @@ export function buildFeed(db: Database.Database, project: string, thread: string
       picked_at: r.picked_at,
       by: r.by,
       project: r.project,
+      ...(r.relayed ? { via: "claude-code" as const } : {}),
       status: "effective",
       ...(r.supersedes ? { supersedes: r.supersedes } : {}),
     });

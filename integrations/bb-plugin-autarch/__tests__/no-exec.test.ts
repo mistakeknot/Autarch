@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { execViolations, parse, parseFile, rel, serverSources } from "./static-scan.js";
 
 const ROOT = join(import.meta.dirname, "..");
-const EXEMPT_IMPORT = /(?:ghview|governor-runtime)\.ts:\d+ import of node:child_process$/;
+const EXEMPT_IMPORT = /(?:ghview|governor-runtime|relaysig)\.ts:\d+ import of node:child_process$/;
 
 describe("no process execution in server code (plan Task 2.7)", () => {
   it("scans a real set of server sources, and none of them spawns or forks", () => {
@@ -21,6 +21,15 @@ describe("no process execution in server code (plan Task 2.7)", () => {
     const text = readFileSync(join(ROOT, file), "utf8");
     expect(text.match(/import \{([^}]*)\} from "node:child_process"/)![1]!.trim()).toBe("execFile");
     expect(text).not.toMatch(/\bspawn(Sync)?\b|\bexec(Sync)?\(|shell\s*:/);
+  });
+
+  it("relaysig.ts imports only spawn, never uses a shell, and gives ssh-keygen a fixed environment", () => {
+    const text = readFileSync(join(ROOT, "relaysig.ts"), "utf8");
+    expect(text.match(/import \{([^}]*)\} from "node:child_process"/)![1]!.trim()).toBe("spawn");
+    expect(text.match(/\bspawn\(/g)).toHaveLength(1);
+    expect(text).toContain('shell: false');
+    expect(text).toContain('env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }');
+    expect(text).not.toMatch(/\bspawnSync\b|(?<![.\w])exec(Sync|File)?\(|(?<![.\w])fork\(|shell:\s*true/);
   });
 
   describe("positive fixtures prove the check fires", () => {

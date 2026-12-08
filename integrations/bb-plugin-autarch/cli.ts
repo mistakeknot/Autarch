@@ -16,6 +16,7 @@ import { readSettled } from "./settled.js";
 import { buildQueue } from "./queueview.js";
 import type { PickResult, Service } from "./service.js";
 import type { TargetEvidence } from "./picktarget.js";
+import { relayCardView, type RelayOutcome } from "./relaypick.js";
 
 export const REQUEST_LIMIT = 16 * 1024;
 const DAY_MS = 86_400_000;
@@ -41,6 +42,8 @@ export interface HomeCliParts {
   isVizier: (threadId: string | undefined) => boolean | Promise<boolean>;
   /** Thread endings and stale open tasks over the window (traceability.ts); omitted, stats reports only Home's own counts. */
   traceability?: (since: string) => Promise<unknown>;
+  /** Record a pick that mk signed on their Mac (relaypick.ts). Omitted, `relay-pick` is unavailable. */
+  relayPick?: (envelope: unknown) => Promise<RelayOutcome>;
 }
 
 const out = (v: unknown): PluginCliResult => ({ exitCode: 0, stdout: JSON.stringify(v) });
@@ -387,6 +390,28 @@ export function homeCli(p: HomeCliParts) {
           if (!(await p.isVizier(ctx.threadId))) return err(1, "only the vizier thread may rule");
           const r = await p.rule(positionals.id, positionals.option, options.reason, { threadId: ctx.threadId });
           return r.ok ? out({ ok: true, decision_id: positionals.id, option: r.pick.option_id }) : err(exitFor(r.status), r.error);
+        },
+      }),
+
+      "relay-card": cliCommand({
+        summary: "Read a card's live decision, revision and options for a signed relay pick (read-only; grants nothing)",
+        positionals: [{ name: "key", description: "The card key, for example ABC-123.", required: true }],
+        run({ positionals }) {
+          const r = relayCardView(svc, positionals.key);
+          return r.ok ? out(r.view) : err(exitFor(r.status), r.error);
+        },
+      }),
+
+      "relay-pick": cliCommand({
+        summary: "Record a pick mk signed on their Mac. The signature is the authority; the caller's thread is not.",
+        options: { request: { type: "string", stdin: true, required: true, description: "JSON {payload_b64, signature_b64}: the signed payload bytes and the OpenSSH signature, both base64." } },
+        async run({ options }) {
+          if (!p.relayPick) return err(1, "relay-pick is not available");
+          if (Buffer.byteLength(options.request, "utf8") > REQUEST_LIMIT) return err(2, "request too large");
+          let env: unknown;
+          try { env = JSON.parse(options.request); } catch { return err(2, "the request is not JSON"); }
+          const r = await p.relayPick(env);
+          return r.ok ? out({ ok: true, decision_id: r.decision_id, option: r.option_id, pick_id: r.pick_id, key: r.card_key, signer: r.signer_fingerprint }) : err(exitFor(r.status), r.error);
         },
       }),
 

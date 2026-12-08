@@ -135,13 +135,35 @@ export interface MentionInput {
   at?: string;
 }
 
+/** What a verified relay pick leaves with the pick: who signed, over which bytes, against which trust file (bead mk-sla01.16). */
+export interface RelayEvidence {
+  card_key: string;
+  signer_fingerprint: string;
+  signer_identity: string;
+  namespace: string;
+  session_id: string;
+  host: string;
+  signed_at: string;
+  verified_at: string;
+  /** sha256 of the exact bytes the signature covered. */
+  payload_sha256: string;
+  payload_b64: string;
+  signature_b64: string;
+  trust_path: string;
+  /** sha256 of the trust-file bytes the verifier consumed. */
+  trust_sha256: string;
+}
+
+export type PickSurface = "home" | "overlay" | "cli" | "claude-code";
+
 export interface PickInput {
   decision_id: string;
   pick_id: string;
   option_id: string;
   revision: string;
   by: string;
-  surface: "home" | "overlay" | "cli";
+  /** "claude-code" is stored as 'cli' with a relay_picks row (required with it), and read back as "claude-code". */
+  surface: PickSurface;
   reason?: string | null;
   picked_at?: string;
   params_hash?: string | null;
@@ -154,6 +176,8 @@ export interface PickInput {
    */
   guard?: () => { status: number; error: string } | null;
   capture?: () => void;
+  /** Written in the pick's transaction; required with, and only with, surface "claude-code". */
+  relay?: RelayEvidence;
 }
 
 export type MoveState = "open" | "claimed" | "closed";
@@ -249,7 +273,7 @@ export interface PickEvidenceSnapshot {
   vizier: string | null;
 }
 
-export interface PickRow extends Required<Omit<PickInput, "reason" | "params_hash" | "approval" | "guard" | "capture">> {
+export interface PickRow extends Required<Omit<PickInput, "reason" | "params_hash" | "approval" | "guard" | "capture" | "relay">> {
   reason: string | null;
   params_hash: string | null;
 }
@@ -361,6 +385,10 @@ export const MESSAGE_DUE_SQL = DUE;
 export const BATCHED_KIND = "notice";
 export const DIGEST_KIND = "notice-digest";
 export const NOTICE_WINDOW_MS = 3_600_000;
+
+/** A pick as readers see it: a relayed pick (it has a relay_picks row) reads as surface "claude-code", whatever column value it was stored with. */
+export const PICK_SURFACE_SQL = `CASE WHEN EXISTS (SELECT 1 FROM relay_picks r WHERE r.pick_id = p.pick_id) THEN 'claude-code' ELSE p.surface END`;
+const PICK_SELECT = `SELECT p.decision_id, p.pick_id, p.option_id, p.revision, p."by", ${PICK_SURFACE_SQL} AS surface, p.reason, p.picked_at, p.params_hash FROM picks p`;
 
 export class Store {
   private readonly now: () => string;
@@ -526,7 +554,7 @@ export class Store {
   }
 
   pickByPickId(pickId: string): PickRow | undefined {
-    return this.db.prepare("SELECT * FROM picks WHERE pick_id = ?").get(pickId) as PickRow | undefined;
+    return this.db.prepare(`${PICK_SELECT} WHERE p.pick_id = ?`).get(pickId) as PickRow | undefined;
   }
 
   /** Pending ruling-file obligations whose retry time has come. */
@@ -632,7 +660,7 @@ export class Store {
   }
 
   pick(decisionId: string): PickRow | undefined {
-    return this.db.prepare(`SELECT * FROM picks WHERE decision_id = ?`).get(decisionId) as
+    return this.db.prepare(`${PICK_SELECT} WHERE p.decision_id = ?`).get(decisionId) as
       | PickRow
       | undefined;
   }
@@ -873,7 +901,9 @@ export class Store {
 
   /** Insert the pick and its obligations and one event in one transaction [C-3] [C-5]. */
   recordPick(p: PickInput, obligations: ObligationInput[] = [], cardWrites: CardWriteInput[] = []): PickResult {
-    const { approval, guard, capture, ...pickParams } = p;
+    const { approval, guard, capture, relay, ...pickParams } = p;
+    if ((p.surface === "claude-code") !== (relay !== undefined)) throw new Error("a relay record goes with, and only with, the claude-code surface");
+    const stored = { ...pickParams, surface: p.surface === "claude-code" ? "cli" : p.surface };
     return this.tx((): PickResult => {
       const at = p.picked_at ?? this.now();
       if (guard && !this.pick(p.decision_id)) {
@@ -890,9 +920,17 @@ export class Store {
              AND NOT EXISTS (SELECT 1 FROM picks k WHERE k.decision_id = d.id)
              AND NOT EXISTS (SELECT 1 FROM decisions r WHERE r.supersedes = d.id)`,
         )
-        .run({ reason: null, params_hash: null, ...pickParams, at });
+        .run({ reason: null, params_hash: null, ...stored, at });
       if (ins.changes === 1) {
         this.hook("pick-inserted");
+        if (relay) {
+          this.db
+            .prepare(
+              `INSERT INTO relay_picks(pick_id, decision_id, card_key, signer_fingerprint, signer_identity, namespace, session_id, host, signed_at, verified_at, payload_sha256, payload_b64, signature_b64, trust_path, trust_sha256)
+               VALUES (@pick_id, @decision_id, @card_key, @signer_fingerprint, @signer_identity, @namespace, @session_id, @host, @signed_at, @verified_at, @payload_sha256, @payload_b64, @signature_b64, @trust_path, @trust_sha256)`,
+            )
+            .run({ pick_id: p.pick_id, decision_id: p.decision_id, ...relay });
+        }
         if (approval) this.mintApproval(p, approval, at);
         this.insertObligationRows(p.decision_id, obligations, false);
         this.hook("obligations-inserted");
