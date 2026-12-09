@@ -46,13 +46,14 @@ function fixture(initial = owner, file = ":memory:") {
   });
   const queuedList = vi.fn<WakeSdk["queuedList"]>(async () => []);
   const target = vi.fn<RequestReminderSources["target"]>(async (_actor, to) => to === successor || to === coordinator);
+  const eligible = vi.fn<RequestReminderSources["eligible"]>(() => true);
   let now = acceptedAt;
   let enabled = true;
   const create = () => new RequestReminders(store, {
-    now: () => now, sources, eligible: () => true, deliver,
+    now: () => now, sources, eligible, deliver,
     route, target, send, removeQueued, queuedList, reply, enabled: () => enabled,
   });
-  return { create, source, second, sources, routes, deliver, send, reply, removeQueued, route, target, queuedList,
+  return { create, source, second, sources, routes, deliver, send, reply, eligible, removeQueued, route, target, queuedList,
     store: () => store,
     time(value: number) { now = value; },
     observationOnly() { enabled = false; },
@@ -325,5 +326,115 @@ describe("explicit actions without a delivery receipt", () => {
     expect(await runner.transfer(f.source.id, owner, successor)).toBe(false);
     expect(f.send).not.toHaveBeenCalled();
     expect(runner.list(owner)).toHaveLength(1);
+  });
+});
+
+describe("host cancellation and concurrent explicit actions", () => {
+  function unrouted() {
+    const f = fixture();
+    f.sources.mockReturnValue([f.source]);
+    f.route.mockResolvedValue(null);
+    f.deliver.mockResolvedValue(null);
+    return f;
+  }
+  const record = (f: ReturnType<typeof fixture>) => JSON.parse(f.store().setting("request-reminders:v1:request:pick-one")!);
+
+  it("records no reply when the host cancels during the evidence check, and passes the signal on", async () => {
+    const f = unrouted();
+    const runner = f.create();
+    await runner.tick();
+    const host = new AbortController();
+    f.reply.mockImplementationOnce(async () => { host.abort(); return true; });
+    expect(await runner.answer(f.source.id, owner, "comment-one", host.signal)).toBe(false);
+    expect(f.reply.mock.calls[0]![4]).toBe(host.signal);
+    expect(record(f).answer).toBeNull();
+    expect(f.store().setting("request-reminders:v1:reply:comment-one")).toBeUndefined();
+    expect(await runner.answer(f.source.id, owner, "comment-one")).toBe(true);
+  });
+
+  it("changes nothing when the host cancels before or during a transfer check", async () => {
+    const f = unrouted();
+    const runner = f.create();
+    await runner.tick();
+    const early = new AbortController();
+    early.abort();
+    expect(await runner.answer(f.source.id, owner, "comment-one", early.signal)).toBe(false);
+    expect(f.reply).not.toHaveBeenCalled();
+    const host = new AbortController();
+    f.target.mockImplementationOnce(async () => { host.abort(); return true; });
+    expect(await runner.transfer(f.source.id, owner, successor, host.signal)).toBe(false);
+    expect(record(f)).toMatchObject({ recipient: owner, epoch: 0, transfer: null, sends: [] });
+    expect(f.send).not.toHaveBeenCalled();
+    expect(await runner.transfer(f.source.id, owner, successor)).toBe(true);
+    expect(f.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats an identical transfer that commits during the target check as a repeat", async () => {
+    const f = unrouted();
+    const runner = f.create();
+    await runner.tick();
+    const results = await Promise.all([
+      runner.transfer(f.source.id, owner, successor), runner.transfer(f.source.id, owner, successor),
+    ]);
+    expect(results).toEqual([true, true]);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(record(f)).toMatchObject({ recipient: successor, epoch: 1 });
+    // A different target in the same race still loses.
+    const g = unrouted();
+    const racing = g.create();
+    await racing.tick();
+    expect(await Promise.all([racing.transfer(g.source.id, owner, successor), racing.transfer(g.source.id, owner, coordinator)])).toEqual([true, false]);
+    expect(g.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an identical overlapping reply idempotent", async () => {
+    const f = unrouted();
+    const runner = f.create();
+    await runner.tick();
+    expect(await Promise.all([
+      runner.answer(f.source.id, owner, "comment-one"), runner.answer(f.source.id, owner, "comment-one"),
+    ])).toEqual([true, true]);
+    expect(await runner.answer(f.source.id, owner, "comment-two")).toBe(false);
+  });
+
+  it("does not stamp a delivery onto a request answered while the delivery was being observed", async () => {
+    const f = fixture();
+    f.sources.mockReturnValue([f.source]);
+    const runner = f.create();
+    f.deliver.mockImplementationOnce(async () => {
+      f.route.mockResolvedValueOnce(null); // the overlapping reply observes nothing itself
+      expect(await runner.answer(f.source.id, owner, "comment-one")).toBe(true);
+      return { id: f.source.ref, at: acceptedAt };
+    });
+    await runner.tick();
+    expect(record(f)).toMatchObject({ delivery: null, role: null, answer: expect.objectContaining({ comment: "comment-one" }) });
+  });
+
+  it("judges a transferred request without the original wake's recipient, and refuses a voided one", async () => {
+    const f = unrouted();
+    const runner = f.create();
+    await runner.tick();
+    expect(f.eligible).toHaveBeenLastCalledWith(f.source, false);
+    expect(await runner.transfer(f.source.id, owner, successor)).toBe(true);
+    runner.list(successor);
+    expect(f.eligible).toHaveBeenLastCalledWith(f.source, true);
+    // The wake loop retargeted the original wake: only a transferred request is still eligible.
+    f.eligible.mockImplementation((_source, transferred) => transferred);
+    expect(runner.list(successor)).toEqual([expect.objectContaining({ request: f.source.id })]);
+    expect(await runner.answer(f.source.id, successor, "comment-one")).toBe(false);
+    f.reply.mockResolvedValue(true);
+    expect(await runner.answer(f.source.id, successor, "comment-one")).toBe(true);
+    // An ineligible tick voids the request for good, even if it later looks eligible again.
+    const g = unrouted();
+    const timer = g.create();
+    await timer.tick();
+    g.eligible.mockReturnValue(false);
+    await timer.tick();
+    expect(record(g).retired).toBe("void");
+    g.eligible.mockReturnValue(true);
+    expect(timer.list(owner)).toEqual([]);
+    expect(await timer.transfer(g.source.id, owner, successor)).toBe(false);
+    expect(await timer.answer(g.source.id, owner, "comment-one")).toBe(false);
+    expect(g.send).not.toHaveBeenCalled();
   });
 });

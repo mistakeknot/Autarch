@@ -49,13 +49,15 @@ export interface RequestRoute {
 export interface RequestReminderSources {
   now(): number;
   sources(): ReminderRequestSource[];
-  eligible(source: ReminderRequestSource): boolean;
+  /** `transferred` is true once an explicit handoff has moved the request: it then stays eligible while the original
+   * wake row is retargeted, and still ends with the ruling, the card or the wake. */
+  eligible(source: ReminderRequestSource, transferred: boolean): boolean;
   deliver(thread: string, ref: string, since: number): Promise<RequestDelivery | null>;
   route(thread: string, project: string, explicitOwner?: boolean): Promise<RequestRoute | null>;
   /** Explicit handoff only: the target is live, in the actor's live BB project and not an excluded recipient.
    * Unlike `route`, it never compares the card's project name or enumerates the project. */
   target(actor: string, target: string): Promise<boolean>;
-  reply(task: string, comment: string, actor: string, since: number): Promise<boolean>;
+  reply(task: string, comment: string, actor: string, since: number, signal?: AbortSignal): Promise<boolean>;
   enabled(source: ReminderRequestSource): boolean;
   send: WakeSdk["send"];
   removeQueued: WakeSdk["queuedDelete"];
@@ -69,6 +71,11 @@ export interface RequestReminderSources {
 export class RequestReminders {
   private cursor = PREFIX;
   constructor(private readonly store: Store, private readonly s: RequestReminderSources) {}
+
+  /** A request that an explicit handoff has moved (epoch above zero) is judged without the original wake's recipient. */
+  private live(row: RequestRecord): boolean {
+    return this.s.eligible(row.source, row.epoch > 0);
+  }
 
   private get(request: string): RequestRecord | null {
     const raw = this.store.setting(PREFIX + request);
@@ -119,7 +126,8 @@ export class RequestReminders {
     const rows = this.store.db.prepare(
       `SELECT key, value FROM settings_kv WHERE key > ? AND key < ?
         AND CASE WHEN json_valid(value) THEN
-          (json_extract(value, '$.recipient') = ? AND json_extract(value, '$.answer') IS NULL)
+          (json_extract(value, '$.recipient') = ? AND json_extract(value, '$.answer') IS NULL
+            AND json_extract(value, '$.retired') IS NOT 'void')
         ELSE 0 END
         ORDER BY key LIMIT 100`,
     ).all(PREFIX, END, actor) as { key: string; value: string }[];
@@ -127,24 +135,25 @@ export class RequestReminders {
       const parsed = recordSchema.safeParse(JSON.parse(value));
       return parsed.success && key === PREFIX + parsed.data.source.id ? [parsed.data] : [];
     })
-      .filter(row => this.s.eligible(row.source))
+      .filter(row => this.live(row))
       .map(row => ({ request: row.source.id, decision: row.source.decision, task: row.source.task, accepted: row.delivery !== null }));
   }
 
-  async answer(request: string, actor: string, comment: string): Promise<boolean> {
+  async answer(request: string, actor: string, comment: string, signal?: AbortSignal): Promise<boolean> {
     if (!opaqueId.safeParse(comment).success) return false;
     const row = await this.actorRequest(request, actor);
-    if (!row || row.recipient !== actor || !this.s.eligible(row.source)) return false;
+    if (!row || row.recipient !== actor || row.retired === "void" || !this.live(row)) return false;
     if (row.answer) return row.answer.actor === actor && row.answer.comment === comment;
     // A deliberate task reply needs no delivery receipt. Without one, the
     // assignment start bounds the evidence; a known receipt keeps its stricter cutoff.
-    if (!await this.s.reply(row.source.task, comment, actor, row.delivery?.at ?? row.since)) return false;
+    if (signal?.aborted || !await this.s.reply(row.source.task, comment, actor, row.delivery?.at ?? row.since, signal)) return false;
     const recorded = this.durable(() => {
       const fresh = this.get(request);
-      // A receipt that appeared during the await could make the comment older than the acceptance cutoff.
-      if (!fresh || fresh.epoch !== row.epoch || fresh.recipient !== actor
-          || fresh.delivery?.at !== row.delivery?.at || !this.s.eligible(fresh.source)) return false;
+      if (!fresh || fresh.recipient !== actor || fresh.retired === "void" || !this.live(fresh)) return false;
+      // A repeat that lost the race to an identical answer succeeds, whatever else was observed meanwhile.
       if (fresh.answer) return fresh.answer.actor === actor && fresh.answer.comment === comment;
+      // A receipt that appeared during the await could make the comment older than the acceptance cutoff.
+      if (signal?.aborted || fresh.epoch !== row.epoch || fresh.delivery?.at !== row.delivery?.at) return false;
       if (this.store.setting(REPLY_PREFIX + comment) !== undefined) return false;
       this.store.setSetting(REPLY_PREFIX + comment, request);
       this.put({ ...fresh, answer: { actor, comment, at: this.s.now() } });
@@ -154,15 +163,22 @@ export class RequestReminders {
     return recorded;
   }
 
-  async transfer(request: string, actor: string, target: string): Promise<boolean> {
-    const row = await this.actorRequest(request, actor);
-    if (!row || row.answer || !this.s.eligible(row.source)) return false;
-    if (row.transfer?.from === actor && row.transfer.to === target) return true;
+  async transfer(request: string, actor: string, target: string, signal?: AbortSignal): Promise<boolean> {
+    // The handoff discards any delivery receipt, so it needs no route or delivery observation of its own.
+    this.collect();
+    const row = this.get(request);
+    if (!row || row.answer || row.retired === "void" || !this.live(row)) return false;
+    const repeat = (r: RequestRecord) => r.recipient === target && r.transfer?.from === actor && r.transfer.to === target;
+    if (repeat(row)) return true;
     // The assigned recipient may hand off before any delivery receipt exists; the successor's clock still starts at its own delivery.
     if (row.recipient !== actor || actor === target || !await this.s.target(actor, target)) return false;
+    if (signal?.aborted) return false;
     const claimed = this.durable(() => {
       const fresh = this.get(request);
-      if (!fresh || fresh.epoch !== row.epoch || fresh.recipient !== actor || fresh.answer || !this.s.eligible(fresh.source)) return null;
+      if (!fresh || fresh.answer || fresh.retired === "void" || !this.live(fresh)) return null;
+      // An identical handoff that committed during the await is a repeat: succeed without a second message.
+      if (repeat(fresh)) return { replay: true } as const;
+      if (signal?.aborted || fresh.epoch !== row.epoch || fresh.recipient !== actor) return null;
       const epoch = fresh.epoch + 1;
       const key = digest([request, epoch, "transfer"]);
       const ref = `reminder-transfer:${key}`;
@@ -170,9 +186,10 @@ export class RequestReminders {
       const attempt: Attempt = { key, target, epoch, step: "transfer", result: "pending" };
       this.put({ ...fresh, recipient: target, transfer: { from: actor, to: target, at: since },
         epoch, ref, since, role: null, delivery: null, retired: null, sends: [...fresh.sends, attempt] });
-      return { attempt, ref };
+      return { replay: false, attempt, ref } as const;
     });
     if (!claimed) return false;
+    if (claimed.replay) return true;
     await this.dispatch(request, claimed.attempt, claimed.ref,
       `Home request ${request} for decision ${row.source.decision} was transferred to you by ${actor}. Read the original Home ruling. Link your reply to this request with the Home request signal tool.`);
     return true;
@@ -181,7 +198,7 @@ export class RequestReminders {
   private async cancelQueues(request: string): Promise<void> {
     const row = this.get(request);
     if (!row) return;
-    const ended = row.answer !== null || row.retired === "void" || !this.s.eligible(row.source);
+    const ended = row.answer !== null || row.retired === "void" || !this.live(row);
     for (const attempt of row.sends) {
       if (!["pending", "unknown", "queued"].includes(attempt.result)) continue;
       const stale = ended || attempt.epoch !== row.epoch;
@@ -242,7 +259,7 @@ export class RequestReminders {
     if (!delivery || delivery.at < row.since || delivery.at > this.s.now()) return;
     this.durable(() => {
       const fresh = this.get(row.source.id);
-      if (fresh && fresh.epoch === row.epoch && !fresh.delivery && this.s.eligible(fresh.source)) {
+      if (fresh && fresh.epoch === row.epoch && !fresh.delivery && !fresh.answer && !fresh.retired && this.live(fresh)) {
         this.put({ ...fresh, delivery, role: route.role });
       }
     });
@@ -251,7 +268,7 @@ export class RequestReminders {
   private async actorRequest(request: string, actor: string): Promise<RequestRecord | null> {
     this.collect();
     const row = this.get(request);
-    if (row?.recipient === actor && !row.delivery && this.s.eligible(row.source)) {
+    if (row?.recipient === actor && !row.delivery && !row.answer && !row.retired && this.live(row)) {
       // Best effort: a missing receipt must not block an explicit action, so a failed or non-matching route is only a missing observation.
       try {
         const route = await this.s.route(actor, row.source.project, actor === row.source.recipient && row.source.explicitOwner);
@@ -264,11 +281,11 @@ export class RequestReminders {
 
   private async advance(row: RequestRecord): Promise<void> {
     const request = row.source.id;
-    const eligible = this.s.eligible(row.source);
+    const eligible = this.live(row);
     if (!eligible && row.retired !== "void") {
       this.durable(() => {
         const fresh = this.get(request);
-        if (fresh && !this.s.eligible(fresh.source)) this.put({ ...fresh, retired: "void" });
+        if (fresh && !this.live(fresh)) this.put({ ...fresh, retired: "void" });
       });
     }
     await this.cancelQueues(request);
@@ -280,7 +297,7 @@ export class RequestReminders {
     const attempt = this.durable(() => {
       const fresh = this.get(request);
       if (!fresh?.delivery || !fresh.role || fresh.epoch !== row.epoch || fresh.answer || fresh.retired
-          || fresh.role !== route.role || !this.s.enabled(fresh.source) || !this.s.eligible(fresh.source)) return null;
+          || fresh.role !== route.role || !this.s.enabled(fresh.source) || !this.live(fresh)) return null;
       const elapsed = this.s.now() - fresh.delivery.at;
       const [reminder, escalation] = CLOCK[fresh.role];
       const canEscalate = route.next && route.next !== fresh.recipient;
@@ -304,7 +321,7 @@ export class RequestReminders {
         const source = sourceSchema.safeParse(raw);
         if (!source.success) continue;
         const s = source.data;
-        if (this.store.setting(PREFIX + s.id) !== undefined || !this.s.eligible(s)) continue;
+        if (this.store.setting(PREFIX + s.id) !== undefined || !this.s.eligible(s, false)) continue;
         this.put({ source: s, recipient: s.recipient, ref: s.ref, since: s.since, epoch: 0, transfer: null,
           delivery: null, role: null, answer: null, retired: null, sends: [] });
       }

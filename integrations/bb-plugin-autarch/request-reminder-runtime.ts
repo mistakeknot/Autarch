@@ -36,19 +36,24 @@ interface PickSource {
 
 // Proven user-authored instruction picks only. Notices, mirrored comments,
 // protected routing and automated rulings have their own producers.
-const PICK_SOURCE = `SELECT p.pick_id, p.picked_at, p.option_id, d.body_json,
+// A transferred request is assigned to its successor by the explicit handoff, so it no longer depends on where the
+// original wake row points: the wake loop may retarget that row once the first thread is archived. Everything else
+// that ends a request (withdrawal, resolution, supersede, card cancel or delete, a voided wake, pick relays) still applies.
+const pickSource = (original: boolean) => `SELECT p.pick_id, p.picked_at, p.option_id, d.body_json,
     d.project, d.id AS decision, d.task_id, d.thread, d.owner_thread, w.recipient, w.op,
     CASE WHEN p."by" = 'mk' AND p.surface IN ('home', 'overlay') AND d.source = 'card'
           AND p.revision = d.revision AND d.withdrawn_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM decisions successor WHERE successor.supersedes = d.id)
           AND d.resolved_at IS NULL AND w.id IS NOT NULL AND w.voided_at IS NULL
-          AND w.recipient = d.thread AND c.deleted_at IS NULL AND c.status <> 'canceled'
+          ${original ? "AND w.recipient = d.thread " : ""}AND c.deleted_at IS NULL AND c.status <> 'canceled'
           AND NOT EXISTS (SELECT 1 FROM obligations x WHERE x.decision_id = d.id
                           AND x.kind IN ('pick-relay', 'pick-receipt'))
          THEN 1 ELSE 0 END AS eligible
     FROM picks p JOIN decisions d ON d.id = p.decision_id
     LEFT JOIN cards c ON c.task_id = d.task_id
     LEFT JOIN obligations w ON w.op = ('wake:' || d.id || ':' || p.pick_id) AND w.kind = 'wake'`;
+const PICK_SOURCE = pickSource(true);
+const TRANSFERRED_SOURCE = pickSource(false);
 
 function instruction(row: PickSource): ReminderRequestSource | null {
   const since = Date.parse(row.picked_at);
@@ -81,12 +86,12 @@ function readSources(store: Store): ReminderRequestSource[] {
   });
 }
 
-function stillEligible(store: Store, source: ReminderRequestSource): boolean {
-  const row = store.db.prepare(`${PICK_SOURCE} WHERE p.pick_id = ?`).get(source.id) as PickSource | undefined;
+function stillEligible(store: Store, source: ReminderRequestSource, transferred: boolean): boolean {
+  const row = store.db.prepare(`${transferred ? TRANSFERRED_SOURCE : PICK_SOURCE} WHERE p.pick_id = ?`).get(source.id) as PickSource | undefined;
   const current = row && instruction(row);
   return !!current && current.decision === source.decision && current.ref === source.ref
-    && current.since === source.since && current.recipient === source.recipient
-    && current.task === source.task && current.project === source.project && current.explicitOwner === source.explicitOwner;
+    && current.since === source.since && current.task === source.task && current.project === source.project
+    && (transferred || current.recipient === source.recipient && current.explicitOwner === source.explicitOwner);
 }
 
 type Threads = BbPluginApi["sdk"]["threads"];
@@ -163,12 +168,12 @@ export function registerRequestReminders(bb: BbPluginApi, getStore: () => Store 
     const reminders = new RequestReminders(store, {
       now: Date.now,
       sources: () => readSources(store),
-      eligible: source => stillEligible(store, source),
+      eligible: (source, transferred) => stillEligible(store, source, transferred),
       deliver: (threadId, ref, since) => providerDelivery(bb.sdk.threads, threadId, ref, since),
       route: (threadId, project, explicitOwner) => route(bb, store, threadId, project, explicitOwner),
       target: (actor, target) => explicitTarget(bb, store, actor, target),
-      async reply(task, comment, actor, since) {
-        const rows = await tasks.listComments(task);
+      async reply(task, comment, actor, since, signal) {
+        const rows = await tasks.listComments(task, signal);
         return rows.some(r => r.id === comment && r.taskId === task && r.kind === "agent"
           && r.threadId === actor && Date.parse(r.createdAt) >= since && Date.parse(r.createdAt) <= Date.now());
       },
@@ -190,22 +195,20 @@ export function registerRequestReminders(bb: BbPluginApi, getStore: () => Store 
         const reminders = ready();
         if (!reminders || !THREAD_ID.test(ctx.threadId) || ctx.signal.aborted) return JSON.stringify({ ok: false, error: "request evidence unavailable" });
         const actor = await bb.sdk.threads.get({ threadId: ctx.threadId });
-        if (!liveAgent(actor) || actor.id !== ctx.threadId || actor.projectId !== ctx.projectId || ctx.signal.aborted) {
+        if (!liveAgent(actor) || actor.id !== ctx.threadId || !actor.projectId || actor.projectId !== ctx.projectId || ctx.signal.aborted) {
           return JSON.stringify({ ok: false, error: "request evidence unavailable" });
         }
         if (input.action === "list") {
           reminders.collect();
           return JSON.stringify({ ok: true, requests: reminders.list(ctx.threadId) });
         }
-        if (input.action === "transfer") {
-          const target = await bb.sdk.threads.get({ threadId: input.to });
-          if (!liveAgent(target) || target.id !== input.to || target.projectId !== actor.projectId || ctx.signal.aborted) {
-            return JSON.stringify({ ok: false, error: "transfer target is outside your live project" });
-          }
-        }
+        // The target's live same-project check runs inside transfer(), after its replay check, so a repeat of an
+        // already committed handoff still succeeds when the successor has since been archived.
+        // An abort seen before the durable commit changes nothing; once committed, the action completes and reports its result.
         const ok = input.action === "reply"
-          ? await reminders.answer(input.request, ctx.threadId, input.comment)
-          : await reminders.transfer(input.request, ctx.threadId, input.to);
+          ? await reminders.answer(input.request, ctx.threadId, input.comment, ctx.signal)
+          : await reminders.transfer(input.request, ctx.threadId, input.to, ctx.signal);
+        if (!ok && ctx.signal.aborted) return JSON.stringify({ ok: false, error: "request evidence unavailable" });
         return JSON.stringify(ok ? { ok: true } : { ok: false, error: "request or evidence did not match your assignment" });
       } catch {
         return JSON.stringify({ ok: false, error: "request evidence unavailable" });
