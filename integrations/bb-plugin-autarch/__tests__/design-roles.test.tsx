@@ -44,7 +44,7 @@ it("keeps unreadable list rows boxed while their detail stays quiet", () => {
 });
 
 it("uses text-safe destructive roles at every remaining text site", () => {
-  const counts: Record<string, number> = { archive: 2, actionerror: 1, catchup: 1, blocks: 1, docreader: 3, ideas: 4, settings: 2, other: 3, pickhold: 1, notices: 1, update: 2, multipick: 1 };
+  const counts: Record<string, number> = { archive: 2, actionerror: 1, catchup: 1, blocks: 1, docreader: 3, ideas: 4, settings: 2, other: 3, pickhold: 1, notices: 1, update: 3, multipick: 1 };
   for (const [name, count] of Object.entries(counts)) {
     expect(source(name).split("text-[var(--destructive-text,var(--destructive))]").length - 1, name).toBe(count);
     expect(source(name), name).not.toMatch(BARE_DESTRUCTIVE_TEXT);

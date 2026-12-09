@@ -1,9 +1,12 @@
+import { useState } from "react";
 import { ActionButton } from "./buttons.js";
+import { QUALIFICATION_REF_ERROR, QUALIFICATION_REF_MAX, validQualificationRef } from "../updateprov.js";
 
 export type UpdateInfoView = {
   status: { installed: string; latest: string; count: number; subjects: string[]; checked_at: string } | null;
   result: { sha: string; ok: boolean; finished_at: string; message: string } | null;
-  request: { sha: string; clicked_at: string } | null;
+  /** The stored request without its reference: only whether one was given. */
+  request: { sha: string; clicked_at: string; has_qualification_ref?: boolean } | null;
   available: boolean;
   pending: boolean;
   /** Server time (ISO); ages are measured against it. */
@@ -88,12 +91,14 @@ function PendingText({ note }: { note: PendingNote }) {
   );
 }
 
-export function UpdateMenu({ info, onRequest, error }: { info: UpdateInfoView | null; onRequest: (sha: string) => void; error?: string | null }) {
+export function UpdateMenu({ info, onRequest, error }: { info: UpdateInfoView | null; onRequest: (sha: string, ref?: string) => void; error?: string | null }) {
+  const [ref, setRef] = useState("");
   const head = updateLabel(info);
   if (!info || !info.status || head === null) return null;
   const { status, result } = info;
   const failed = head.state === "failed";
   const label = head.label;
+  const refBad = ref !== "" && !validQualificationRef(ref);
   return (
     <details data-update-menu data-update-state={head.state}>
       <summary className="cursor-pointer text-sm font-medium" data-update-label>{label}</summary>
@@ -107,10 +112,28 @@ export function UpdateMenu({ info, onRequest, error }: { info: UpdateInfoView | 
         {result !== null ? <p className="mt-2" data-update-result data-ok={result.ok ? "true" : "false"}>{`Last update ${short(result.sha)} ${result.ok ? "succeeded" : "failed"} at ${result.finished_at}: ${result.message}`}</p> : null}
         {error ? <p role="alert" className="mt-2 font-medium text-[var(--destructive-text,var(--destructive))]" data-update-error>{error}</p> : null}
         {info.pending ? (
-          <PendingText note={pendingNote(info)} />
+          <>
+            <PendingText note={pendingNote(info)} />
+            {info.request?.has_qualification_ref ? <p className="mt-1 text-muted-foreground" data-update-ref-present>A qualification reference was included with this request.</p> : null}
+          </>
         ) : info.available ? (
           <div className="mt-2">
-            <ActionButton tone="recommended" onClick={() => onRequest(status.latest)} data-update-request>{`${failed ? "Retry update to" : "Request update to"} ${short(status.latest)}`}</ActionButton>
+            <label className="mb-2 block">
+              <span className="text-muted-foreground">Migration qualification reference (optional)</span>
+              <input
+                type="text"
+                value={ref}
+                maxLength={QUALIFICATION_REF_MAX}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(e) => setRef(e.target.value)}
+                aria-invalid={refBad}
+                className="mt-1 block w-full rounded border border-border bg-background px-2 py-1"
+                data-update-ref
+              />
+            </label>
+            {refBad ? <p role="alert" className="mb-2 font-medium text-[var(--destructive-text,var(--destructive))]" data-update-ref-error>{QUALIFICATION_REF_ERROR}</p> : null}
+            <ActionButton tone="recommended" disabled={refBad} onClick={() => onRequest(status.latest, ref === "" ? undefined : ref)} data-update-request>{`${failed ? "Retry update to" : "Request update to"} ${short(status.latest)}`}</ActionButton>
             <p className="mt-1 text-muted-foreground">The runner checks this commit is on main, backs up the data, installs, and rolls back if it fails.</p>
           </div>
         ) : null}
