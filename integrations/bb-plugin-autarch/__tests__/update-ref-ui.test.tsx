@@ -38,6 +38,22 @@ function paste(text: string) {
 }
 const C = "c".repeat(40);
 
+// A browser deletes line breaks from a single-line field while text is inserted, so the field must refuse the text before that
+// happens. These stand in for the two events that carry it; the real-browser file checks the same behaviour with a real paste.
+function clipboardPaste(text: string) {
+  const ev = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(ev, "clipboardData", { value: { getData: (kind: string) => (kind === "text/plain" ? text : "") } });
+  act(() => { input().focus(); input().dispatchEvent(ev); });
+  return ev.defaultPrevented;
+}
+function beforeInput(inputType: string, init: { data?: string; dropped?: string }) {
+  const ev = new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType, data: init.data ?? null });
+  if (init.dropped !== undefined) Object.defineProperty(ev, "dataTransfer", { value: { getData: () => init.dropped } });
+  act(() => { input().focus(); input().dispatchEvent(ev); });
+  return ev.defaultPrevented;
+}
+const errorText = () => host.querySelector("[data-update-ref-error]")?.textContent ?? null;
+
 describe("optional qualification reference entry", () => {
   it("requests with the sha alone when the field is left empty", () => {
     const onRequest = mount(base);
@@ -124,6 +140,66 @@ describe("optional qualification reference entry", () => {
     expect(input().value).toBe("");
     act(() => button().click());
     expect(onRequest).toHaveBeenLastCalledWith(B, undefined);
+  });
+  it("refuses a pasted line break, whole, before the browser can alter it", () => {
+    const onRequest = mount(base);
+    type("QUAL-ABC");
+    const lineBreaks = ["QUAL-X\n", "QUAL-X\r\n", "QUAL-\nX", "\r"];
+    for (const text of lineBreaks) {
+      type("QUAL-ABC");
+      expect(clipboardPaste(text)).toBe(true);
+      expect(errorText()).toContain("line break");
+      expect(button().disabled).toBe(true);
+    }
+    act(() => button().click());
+    expect(onRequest).not.toHaveBeenCalled();
+    expect(input().value).toBe("QUAL-ABC");
+    expect(document.activeElement).toBe(input());
+  });
+  it("refuses a line break that arrives as paste or drop input, from either data field", () => {
+    const onRequest = mount(base);
+    expect(beforeInput("insertFromPaste", { data: "QUAL-X\n" })).toBe(true);
+    expect(button().disabled).toBe(true);
+    type("QUAL-ABC");
+    expect(button().disabled).toBe(false);
+    expect(beforeInput("insertFromDrop", { dropped: "QUAL-X\r\n" })).toBe(true);
+    expect(button().disabled).toBe(true);
+    expect(errorText()).toContain("line break");
+    act(() => button().click());
+    expect(onRequest).not.toHaveBeenCalled();
+  });
+  it("leaves every insertion without a line break to the browser, valid or not", () => {
+    mount(base);
+    expect(clipboardPaste("QUAL-OK")).toBe(false);
+    expect(clipboardPaste("has space")).toBe(false);
+    expect(beforeInput("insertText", { data: "x" })).toBe(false);
+    expect(beforeInput("insertFromPaste", { data: "QUAL-OK" })).toBe(false);
+    expect(beforeInput("deleteContentBackward", {})).toBe(false);
+    expect(errorText()).toBeNull();
+    expect(button().disabled).toBe(false);
+  });
+  it("never submits the earlier contents after a refused insertion, until the field is edited", () => {
+    const onRequest = mount(base);
+    type("QUAL-ABC");
+    expect(clipboardPaste("x\n")).toBe(true);
+    expect(button().disabled).toBe(true);
+    act(() => button().click());
+    expect(onRequest).not.toHaveBeenCalled();
+    type("QUAL-ABCD");
+    expect(errorText()).toBeNull();
+    act(() => button().click());
+    expect(onRequest).toHaveBeenCalledTimes(1);
+    expect(onRequest).toHaveBeenCalledWith(B, "QUAL-ABCD");
+  });
+  it("forgets a refused insertion when the target commit changes", () => {
+    const onRequest = mount(base);
+    expect(clipboardPaste("x\n")).toBe(true);
+    mount({ ...base, status: { ...base.status!, latest: C } }, onRequest);
+    expect(errorText()).toBeNull();
+    expect(button().disabled).toBe(false);
+    mount(base, onRequest);
+    expect(errorText()).toBeNull();
+    expect(button().disabled).toBe(false);
   });
   it("is a standard text input: input surface, a keyboard focus ring, and it takes focus", () => {
     mount(base);
