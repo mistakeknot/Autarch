@@ -40,12 +40,20 @@ describe("caller from the handler context", () => {
 
 describe("bounds", () => {
   it("plugin id: 1..128 of the allowed set, no control characters or trailing newline", () => {
-    for (const ok of ["a", "tasks", "A.b-c_d:e@f/g+h", "a".repeat(128)]) expect(validPluginId(ok)).toBe(true);
-    for (const bad of ["", "a".repeat(129), "a b", "a\n", "\na", "a\tb", "a\u0000", "a\u007f", "é", "a#b", "a;b", 5, null]) expect(validPluginId(bad)).toBe(false);
+    for (const ok of ["a", "tasks", "A.b-c_d:e@f/g+h", "a".repeat(128)]) {
+      expect(validPluginId(ok)).toBe(true);
+    }
+    for (const bad of ["", "a".repeat(129), "a b", "a\n", "\na", "a\tb", "a\u0000", "a\u007f", "é", "a#b", "a;b", 5, null]) {
+      expect(validPluginId(bad)).toBe(false);
+    }
   });
   it("reference: 1..256 printable ASCII without spaces, no control characters or trailing newline", () => {
-    for (const ok of ["a", "!", "~", "x".repeat(256), REF]) expect(validQualificationRef(ok)).toBe(true);
-    for (const bad of ["", "x".repeat(257), "a b", " a", "a ", "a\n", "a\r", "\na", "a\tb", "a\u0000", "a\u007f", "é", "a\u2028b", 5, null]) expect(validQualificationRef(bad)).toBe(false);
+    for (const ok of ["a", "!", "~", "x".repeat(256), REF]) {
+      expect(validQualificationRef(ok)).toBe(true);
+    }
+    for (const bad of ["", "x".repeat(257), "a b", " a", "a ", "a\n", "a\r", "\na", "a\tb", "a\u0000", "a\u007f", "é", "a\u2028b", 5, null]) {
+      expect(validQualificationRef(bad)).toBe(false);
+    }
   });
 });
 
