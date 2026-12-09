@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ActionButton } from "./buttons.js";
-import { QUALIFICATION_REF_ERROR, QUALIFICATION_REF_MAX, validQualificationRef } from "../updateprov.js";
+import { QUALIFICATION_REF_ERROR, validQualificationRef } from "../updateprov.js";
 
 export type UpdateInfoView = {
   status: { installed: string; latest: string; count: number; subjects: string[]; checked_at: string } | null;
@@ -92,7 +92,12 @@ function PendingText({ note }: { note: PendingNote }) {
 }
 
 export function UpdateMenu({ info, onRequest, error }: { info: UpdateInfoView | null; onRequest: (sha: string, ref?: string) => void; error?: string | null }) {
-  const [ref, setRef] = useState("");
+  // The typed reference belongs to one target commit. It is dropped on submit (so a failed request never shows it again) and
+  // whenever the target changes (so it can never ride along on a newer commit).
+  const target = info?.status?.latest ?? "";
+  const [entry, setEntry] = useState({ target, value: "" });
+  if (entry.target !== target) setEntry({ target, value: "" });
+  const ref = entry.target === target ? entry.value : "";
   const head = updateLabel(info);
   if (!info || !info.status || head === null) return null;
   const { status, result } = info;
@@ -123,17 +128,16 @@ export function UpdateMenu({ info, onRequest, error }: { info: UpdateInfoView | 
               <input
                 type="text"
                 value={ref}
-                maxLength={QUALIFICATION_REF_MAX}
                 autoComplete="off"
                 spellCheck={false}
-                onChange={(e) => setRef(e.target.value)}
+                onChange={(e) => setEntry({ target, value: e.target.value })}
                 aria-invalid={refBad}
-                className="mt-1 block w-full rounded border border-border bg-background px-2 py-1"
+                className="mt-1 block w-full rounded border border-input bg-transparent px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 data-update-ref
               />
             </label>
             {refBad ? <p role="alert" className="mb-2 font-medium text-[var(--destructive-text,var(--destructive))]" data-update-ref-error>{QUALIFICATION_REF_ERROR}</p> : null}
-            <ActionButton tone="recommended" disabled={refBad} onClick={() => onRequest(status.latest, ref === "" ? undefined : ref)} data-update-request>{`${failed ? "Retry update to" : "Request update to"} ${short(status.latest)}`}</ActionButton>
+            <ActionButton tone="recommended" disabled={refBad} onClick={() => { onRequest(status.latest, ref === "" ? undefined : ref); setEntry({ target, value: "" }); }} data-update-request>{`${failed ? "Retry update to" : "Request update to"} ${short(status.latest)}`}</ActionButton>
             <p className="mt-1 text-muted-foreground">The runner checks this commit is on main, backs up the data, installs, and rolls back if it fails.</p>
           </div>
         ) : null}

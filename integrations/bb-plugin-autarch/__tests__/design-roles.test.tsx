@@ -51,7 +51,7 @@ it("uses text-safe destructive roles at every remaining text site", () => {
   }
 });
 it("gives every remaining text input the input surface and keyboard ring", () => {
-  for (const [name, count] of [["multipick", 1], ["settings", 4], ["ideas", 2]] as const) {
+  for (const [name, count] of [["multipick", 1], ["settings", 4], ["ideas", 2], ["update", 1]] as const) {
     const sites = [...source(name).matchAll(/<(?:input|textarea|select)\b[\s\S]*?className="([^"]*)"/g)];
     const textSites = sites.filter(m => !m[0].includes('type="radio"'));
     expect(textSites.length, name).toBe(count);
