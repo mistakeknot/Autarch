@@ -19,12 +19,14 @@ describe("caller from the handler context", () => {
     expect(callerFromHandlerContext({ experimental_caller: { kind: "client" } })).toEqual({ kind: "client" });
     expect(callerFromHandlerContext({ experimental_caller: { kind: "plugin", pluginId: "tasks" } })).toEqual({ kind: "plugin", pluginId: "tasks" });
   });
-  it.each([undefined, null, "client", 7, [], {}, { experimental_caller: null }, { experimental_caller: "client" }, { experimental_caller: [] },
+  it("is unknown for a missing, foreign or malformed context", () => {
+    for (const ctx of [undefined, null, "client", 7, [], {}, { experimental_caller: null }, { experimental_caller: "client" }, { experimental_caller: [] },
     { experimental_caller: { kind: "plugin" } }, { experimental_caller: { kind: "plugin", pluginId: "" } }, { experimental_caller: { kind: "plugin", pluginId: "a b" } },
     { experimental_caller: { kind: "plugin", pluginId: "x\n" } }, { experimental_caller: { kind: "plugin", pluginId: "a".repeat(129) } },
     { experimental_caller: { kind: "plugin", pluginId: 7 } }, { experimental_caller: { kind: "client", pluginId: "tasks" } },
-    { experimental_caller: { kind: "person" } }, { caller: { kind: "client" } }, { name: "mk", pluginId: "tasks" }])("is unknown for %j", (ctx) => {
-    expect(callerFromHandlerContext(ctx)).toEqual({ kind: "unknown" });
+    { experimental_caller: { kind: "person" } }, { caller: { kind: "client" } }, { name: "mk", pluginId: "tasks" }]) {
+      expect(callerFromHandlerContext(ctx), JSON.stringify(ctx)).toEqual({ kind: "unknown" });
+    }
   });
   it("is unknown when reading the context throws", () => {
     const hostile = new Proxy({}, { get() { throw new Error("no"); } });
@@ -58,8 +60,10 @@ describe("request row", () => {
     expect(checkRequest(info(), B, "t", { kind: "client" })).toEqual({ ok: true, request: { sha: B, clicked_at: "t", caller: { kind: "client" } } });
     expect(checkRequest(info(), B, "t")).toEqual({ ok: true, request: { sha: B, clicked_at: "t", caller: { kind: "unknown" } } });
   });
-  it.each(["", "a b", "a\n", "x".repeat(257), "é"])("rejects the reference %j without echoing it", (bad) => {
-    expect(checkRequest(info(), B, "t", { kind: "client" }, bad)).toEqual({ ok: false, error: QUALIFICATION_REF_ERROR });
+  it("rejects a bad reference without echoing it", () => {
+    for (const bad of ["", "a b", "a\n", "x".repeat(257), "é"]) {
+      expect(checkRequest(info(), B, "t", { kind: "client" }, bad), JSON.stringify(bad)).toEqual({ ok: false, error: QUALIFICATION_REF_ERROR });
+    }
   });
   it("an old row (no caller, no reference) decodes as unknown with no reference", () => {
     expect(parseRequest(JSON.stringify({ sha: B, clicked_at: "t" }))).toEqual({ sha: B, clicked_at: "t", caller: { kind: "unknown" } });
@@ -85,8 +89,10 @@ describe("contract input", () => {
     expect(input.safeParse({ sha: B }).success).toBe(true);
     expect(input.safeParse({ sha: B, migration_qualification_ref: REF }).success).toBe(true);
   });
-  it.each(["", "a b", "a\n", "\n", "x".repeat(257), "é", "a\u0000", 5])("refuses the reference %j", (bad) => {
-    expect(input.safeParse({ sha: B, migration_qualification_ref: bad }).success).toBe(false);
+  it("refuses a bad reference", () => {
+    for (const bad of ["", "a b", "a\n", "\n", "x".repeat(257), "é", "a\u0000", 5]) {
+      expect(input.safeParse({ sha: B, migration_qualification_ref: bad }).success, JSON.stringify(bad)).toBe(false);
+    }
   });
   it("is strict: a caller or any other field in the input is refused", () => {
     expect(input.safeParse({ sha: B, caller: { kind: "client" } }).success).toBe(false);
