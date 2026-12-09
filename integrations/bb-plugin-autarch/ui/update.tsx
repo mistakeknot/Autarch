@@ -107,8 +107,11 @@ export function UpdateMenu({ info, onRequest, error }: { info: UpdateInfoView | 
   const ref = entry.target === target ? entry.value : "";
   const refused = entry.target === target && entry.refused;
   const refuse = useCallback((text: string | null | undefined, e: { preventDefault(): void }) => {
-    if (text == null || !LINE_BREAK.test(text)) {
-      // An edit with no line break is the person trying again. Pasting text identical to the selection leaves the value
+    // An event that carries no text (an empty paste, Backspace with the caret at zero) changes nothing, so it says nothing
+    // about the refusal either way; a real edit reaches onChange, which clears it.
+    if (text == null || text === "") return;
+    if (!LINE_BREAK.test(text)) {
+      // Inserting text without a line break is the person trying again. Text identical to the selection leaves the value
       // unchanged, so onChange never fires; the refusal has to clear here or it would outlive the retry.
       setEntry((c) => (c.refused ? { ...c, refused: false } : c));
       return;

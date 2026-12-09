@@ -206,6 +206,25 @@ describe("optional qualification reference entry", () => {
     expect(onRequest).toHaveBeenCalledTimes(1);
     expect(onRequest).toHaveBeenCalledWith(B, "QUAL-SAME");
   });
+  // Synthetic events: the real-browser file drives the same cases with a real clipboard and real keys.
+  it("keeps the earlier reference blocked through events that carry no text", () => {
+    const onRequest = mount(base);
+    type("QUAL-SAME");
+    expect(clipboardPaste("QUAL-SAME\n")).toBe(true);
+    expect(clipboardPaste("")).toBe(false);
+    expect(beforeInput("insertFromPaste", { data: "" })).toBe(false);
+    expect(beforeInput("insertFromPaste", { dropped: "" })).toBe(false);
+    expect(beforeInput("deleteContentBackward", {})).toBe(false);
+    expect(beforeInput("deleteContentForward", {})).toBe(false);
+    expect(errorText()).not.toBeNull();
+    expect(button().disabled).toBe(true);
+    act(() => button().click());
+    expect(onRequest).not.toHaveBeenCalled();
+    type("QUAL-SAM");
+    expect(errorText()).toBeNull();
+    act(() => button().click());
+    expect(onRequest).toHaveBeenCalledWith(B, "QUAL-SAM");
+  });
   it("forgets a refused insertion when the target commit changes", () => {
     const onRequest = mount(base);
     expect(clipboardPaste("x\n")).toBe(true);

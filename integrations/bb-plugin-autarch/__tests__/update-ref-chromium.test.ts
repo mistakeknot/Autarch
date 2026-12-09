@@ -137,6 +137,75 @@ describe("reference field in a real browser", () => {
     });
   }
 
+  // After a refused line break the earlier reference stays in the field, blocked. Nothing that leaves the value alone may
+  // unblock it: an empty paste and Backspace with the caret at zero both reach the page as input events that carry no text.
+  async function refusedOver(valid: string) {
+    await paste(valid);
+    await field().selectText();
+    await paste(valid + "\n");
+    expect(await alertText().count()).toBe(1);
+    expect(await request().isDisabled()).toBe(true);
+  }
+  async function stillBlocked(valid: string) {
+    expect(await alertText().count()).toBe(1);
+    expect(await request().isDisabled()).toBe(true);
+    expect(await field().inputValue()).toBe(valid);
+    await request().evaluate((el) => (el as HTMLButtonElement).click());
+    expect(await calls()).toEqual([]);
+  }
+
+  run("an empty paste at a collapsed caret after a refusal leaves the earlier reference blocked", async () => {
+    await refusedOver("QUAL-EARLIER");
+    await field().focus();
+    await page.keyboard.press("End");
+    await paste("");
+    await stillBlocked("QUAL-EARLIER");
+  });
+
+  // Chromium treats an empty paste over a selection as deleting the selection, so the value really changes: that is an
+  // edit, the field is empty (no reference) and nothing earlier can be submitted.
+  run("an empty paste over a selection deletes it, which is a real edit that submits no reference", async () => {
+    await refusedOver("QUAL-EARLIER");
+    await field().selectText();
+    await paste("");
+    expect(await field().inputValue()).toBe("");
+    expect(await alertText().count()).toBe(0);
+    await request().click();
+    expect(await calls()).toEqual([[B, null]]);
+  });
+
+  run("Backspace with the caret at zero after a refusal leaves the earlier reference blocked", async () => {
+    await refusedOver("QUAL-EARLIER");
+    await field().focus();
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Backspace");
+    await stillBlocked("QUAL-EARLIER");
+  });
+
+  run("Delete with the caret at the end after a refusal leaves the earlier reference blocked", async () => {
+    await refusedOver("QUAL-EARLIER");
+    await field().focus();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Delete");
+    await stillBlocked("QUAL-EARLIER");
+  });
+
+  run("a real edit still unblocks after ineffective ones, and submits exactly what the field holds", async () => {
+    await refusedOver("QUAL-EARLIER");
+    await field().focus();
+    await page.keyboard.press("End");
+    await paste("");
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Backspace");
+    await stillBlocked("QUAL-EARLIER");
+    await page.keyboard.press("End");
+    await page.keyboard.press("Backspace");
+    expect(await alertText().count()).toBe(0);
+    expect(await request().isDisabled()).toBe(false);
+    await request().click();
+    expect(await calls()).toEqual([[B, "QUAL-EARLIE"]]);
+  });
+
   run("a refusal followed by a same-value paste does not carry the reference to a newer target", async () => {
     const valid = "QUAL-SAME";
     await paste(valid);
