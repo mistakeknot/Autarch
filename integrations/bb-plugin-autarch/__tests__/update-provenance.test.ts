@@ -43,7 +43,7 @@ describe("bounds", () => {
   });
   it("reference: 1..256 printable ASCII without spaces, no control characters or trailing newline", () => {
     for (const ok of ["a", "!", "~", "x".repeat(256), REF]) expect(validQualificationRef(ok)).toBe(true);
-    for (const bad of ["", "x".repeat(257), "a b", " a", "a ", "a\n", "a\r", "\na", "a\tb", "a\u0000", "a\u007f", "é", "a b", 5, null]) expect(validQualificationRef(bad)).toBe(false);
+    for (const bad of ["", "x".repeat(257), "a b", " a", "a ", "a\n", "a\r", "\na", "a\tb", "a\u0000", "a\u007f", "é", "a\u2028b", 5, null]) expect(validQualificationRef(bad)).toBe(false);
   });
 });
 
