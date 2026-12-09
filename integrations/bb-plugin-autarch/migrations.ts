@@ -653,6 +653,10 @@ CREATE TABLE relay_picks (
 CREATE TRIGGER relay_picks_match_pick BEFORE INSERT ON relay_picks
 WHEN NOT EXISTS (SELECT 1 FROM picks p WHERE p.pick_id = NEW.pick_id AND p.decision_id = NEW.decision_id AND p."by" = 'mk' AND p.surface = 'cli')
 BEGIN SELECT RAISE(ABORT, 'a relay record needs mk''s pick on the same decision'); END;
+-- INSERT OR REPLACE would delete the earlier row without firing the DELETE trigger: refuse any insert that reuses an identity.
+CREATE TRIGGER relay_picks_no_replace BEFORE INSERT ON relay_picks
+WHEN EXISTS (SELECT 1 FROM relay_picks WHERE pick_id = NEW.pick_id OR decision_id = NEW.decision_id)
+BEGIN SELECT RAISE(ABORT, 'relay evidence already exists'); END;
 CREATE TRIGGER relay_picks_immutable BEFORE UPDATE ON relay_picks
 BEGIN SELECT RAISE(ABORT, 'relay evidence is immutable'); END;
 CREATE TRIGGER relay_picks_permanent BEFORE DELETE ON relay_picks

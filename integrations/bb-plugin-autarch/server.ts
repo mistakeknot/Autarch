@@ -291,7 +291,12 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
       catchup: lazy((p) => p.catchup),
       waiting: () => waitingNow(need().svc, need().dele, need().catchup),
       rule: (id, option, reason, ctx) => need().dele.ruleResolved(id, option, reason, ctx),
-      relayPick: (envelope) => relayPick(envelope, { svc: need().svc }),
+      relayPick: async (envelope) => {
+        const r = await relayPick(envelope, { svc: need().svc });
+        // A recorded relay pick moves the queue like a browser pick does.
+        if (r.ok) { parts?.caches.invalidate(); bb.realtime.publish("home-queue-changed", {}); }
+        return r;
+      },
       handoff: (to, ctx) => need().dele.handoff(to, ctx),
       bind: async (ref, home, by) => {
         const t = await resolveTasksProject(ref);

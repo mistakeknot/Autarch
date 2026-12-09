@@ -1840,7 +1840,7 @@ export class Service {
   stats(since: string) {
     const count = (col: string) => {
       const out: Record<string, number> = {};
-      for (const r of this.db.prepare(`SELECT ${col} AS k, COUNT(*) AS n FROM (SELECT p.*, ${PICK_SURFACE_SQL} AS surface FROM picks p) picks WHERE picked_at >= ? GROUP BY ${col}`).all(since) as { k: string; n: number }[]) out[r.k] = r.n;
+      for (const r of this.db.prepare(`SELECT ${col} AS k, COUNT(*) AS n FROM (SELECT p."by", p.picked_at, ${PICK_SURFACE_SQL} AS surface FROM picks p) picks WHERE picked_at >= ? GROUP BY ${col}`).all(since) as { k: string; n: number }[]) out[r.k] = r.n;
       return out;
     };
     const filed_per_week: Record<string, number> = {};

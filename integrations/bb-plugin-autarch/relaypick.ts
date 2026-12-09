@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { readStoredAsk } from "./askbody.js";
-import { ANSWERS_OPTION_ID, OTHER_MAX, OTHER_OPTION_ID, type Service } from "./service.js";
+import { ANSWERS_OPTION_ID, OTHER_OPTION_ID, type Service } from "./service.js";
 import { isOwnWordsForm } from "./ownwords.js";
 import type { RelayEvidence } from "./store.js";
 import { PAYLOAD_MAX_BYTES, SIGNATURE_MAX_BYTES, verifyRelaySignature, RELAY_IDENTITY, RELAY_NAMESPACE, type VerifyOptions } from "./relaysig.js";
@@ -45,18 +45,30 @@ export function canonicalJson(v: unknown): string {
   return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(",")}}`;
 }
 
-/** True when any object in the JSON text repeats a key. JSON.parse keeps the last one, so a signature could cover a value the reader never sees. */
-function hasDuplicateKeys(text: string): boolean {
+/**
+ * True when any object in the JSON text repeats a key, or when the text is not well-formed JSON at all (the caller
+ * cannot vouch for it). JSON.parse keeps the last duplicate, so a signature could cover a value the reader never sees.
+ *
+ * Termination: every loop iteration either consumes at least one character or throws, and each read past the end of
+ * the text throws, so the scanner always ends. `i` only moves forward and is bounded by the text length plus one step.
+ */
+export function hasDuplicateKeys(text: string): boolean {
   let i = 0;
+  const bad = (): never => { throw new SyntaxError("not JSON"); };
   const ws = () => { while (i < text.length && " \t\n\r".includes(text[i]!)) i++; };
   const str = (): string => {
+    if (text[i] !== '"') bad();
     const start = i++;
-    while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
+    while (text[i] !== '"') {
+      if (i >= text.length) bad(); // unterminated string
+      i += text[i] === "\\" ? 2 : 1;
+    }
     i++;
     return JSON.parse(text.slice(start, i)) as string;
   };
   const value = (): boolean => {
     ws();
+    if (i >= text.length) bad();
     const c = text[i];
     if (c === "{") {
       i++; ws();
@@ -64,31 +76,44 @@ function hasDuplicateKeys(text: string): boolean {
       if (text[i] === "}") { i++; return false; }
       for (;;) {
         ws();
-        const k = str();
+        const k = str(); // consumes at least the two quotes, or throws
         if (seen.has(k)) return true;
         seen.add(k);
-        ws(); i++; // the colon
+        ws();
+        if (text[i++] !== ":") bad();
         if (value()) return true;
         ws();
-        if (text[i++] === "}") return false;
+        const sep = text[i++];
+        if (sep === "}") return false;
+        if (sep !== ",") bad(); // also the end of the text
       }
     }
     if (c === "[") {
       i++; ws();
       if (text[i] === "]") { i++; return false; }
       for (;;) {
-        if (value()) return true;
+        if (value()) return true; // consumes at least one character, or throws
         ws();
-        if (text[i++] === "]") return false;
+        const sep = text[i++];
+        if (sep === "]") return false;
+        if (sep !== ",") bad(); // also the end of the text
       }
     }
     if (c === '"') { str(); return false; }
+    const start = i;
     while (i < text.length && !",]} \t\n\r".includes(text[i]!)) i++;
+    if (i === start) bad(); // a stray delimiter where a value belongs
     return false;
   };
-  try { return value(); } catch { return true; }
+  try {
+    if (value()) return true;
+    ws();
+    return i !== text.length; // trailing text after the value
+  } catch { return true; }
 }
 
+/** A relayed reason is short: 1000 characters of even the widest escapes (six bytes each) still fit PAYLOAD_MAX_BYTES with every other field at its limit. */
+export const RELAY_REASON_MAX = 1000;
 const word = (max: number) => z.string().min(1).max(max).regex(/^[\x21-\x7e]+$/);
 const PayloadSchema = z.object({
   v: z.literal(1),
@@ -97,7 +122,7 @@ const PayloadSchema = z.object({
   option_id: word(128),
   revision: word(128),
   pick_id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
-  reason: z.string().max(OTHER_MAX).nullable(),
+  reason: z.string().max(RELAY_REASON_MAX).nullable(),
   answers: z.record(z.string().min(1).max(128), z.string().min(1).max(128)).nullable(),
   session_id: z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/),
   host: z.string().min(1).max(255).regex(/^[A-Za-z0-9._-]+$/),
@@ -105,16 +130,20 @@ const PayloadSchema = z.object({
 }).strict();
 export type RelayPayload = z.infer<typeof PayloadSchema>;
 
-interface CardRow { task_id: string; card_key: string }
+interface CardRow { task_id: string; card_key: string; state: string | null; root_state: string | null }
 
 /** The one open decision of a card key, or why there is not exactly one. */
 function openDecision(svc: Service, key: string): { ok: true; card: CardRow; d: Record<string, unknown> } | { ok: false; status: number; error: string } {
-  const cards = svc.store.db.prepare("SELECT task_id, card_key FROM cards WHERE card_key = ? AND deleted_at IS NULL").all(key) as CardRow[];
+  const cards = svc.store.db.prepare("SELECT task_id, card_key, state, root_state FROM cards WHERE card_key = ? AND deleted_at IS NULL").all(key) as CardRow[];
   if (cards.length === 0) return { ok: false, status: 404, error: `no card ${JSON.stringify(key)}` };
   if (cards.length > 1) return { ok: false, status: 409, error: `card key ${JSON.stringify(key)} is not unique` };
   const card = cards[0]!;
+  // The same refusals the browser pick makes: a closed, unbound or held card is not rulable, by anyone.
+  if (card.state === "closed") return { ok: false, status: 409, error: `card ${key} is closed` };
+  if (card.root_state !== "verified") return { ok: false, status: 403, error: "Project not bound: add a root to rule this" };
+  if (svc.holdOf(card.task_id)) return { ok: false, status: 409, error: "this card is on hold; the vizier releases it when its script or question is current" };
   const rows = svc.store.db.prepare(
-    `SELECT d.* FROM decisions d WHERE d.source = 'card' AND d.task_id = ? AND d.withdrawn_at IS NULL AND d.resolved_at IS NULL
+    `SELECT d.* FROM decisions d WHERE d.source = 'card' AND d.kind = 'decide' AND d.task_id = ? AND d.withdrawn_at IS NULL AND d.resolved_at IS NULL
        AND NOT EXISTS (SELECT 1 FROM decisions r WHERE r.supersedes = d.id)
        AND NOT EXISTS (SELECT 1 FROM picks k WHERE k.decision_id = d.id)`,
   ).all(card.task_id) as Record<string, unknown>[];
@@ -170,9 +199,10 @@ export async function relayPick(env: unknown, deps: RelayDeps): Promise<RelayOut
   // 2. What do the verified bytes say? One canonical form only.
   let text: string;
   try { text = new TextDecoder("utf-8", { fatal: true }).decode(payload); } catch { return refuse(400, "payload is not UTF-8"); }
-  if (hasDuplicateKeys(text)) return refuse(400, "payload repeats a key");
+  // Parse first: the duplicate-key scan below then only ever reads text that is well-formed JSON.
   let raw: unknown;
   try { raw = JSON.parse(text); } catch { return refuse(400, "payload is not JSON"); }
+  if (hasDuplicateKeys(text)) return refuse(400, "payload repeats a key");
   const parsed = PayloadSchema.safeParse(raw);
   if (!parsed.success) return refuse(400, `payload refused: ${parsed.error.issues[0]?.path.join(".") || "shape"}`);
   const p = parsed.data;

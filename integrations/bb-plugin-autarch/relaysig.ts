@@ -63,7 +63,8 @@ function openTrustFile(o: VerifyOptions): Trust {
     if (dir === stop || dir === "/" || dir === dirname(dir)) break;
   }
   let fd: number;
-  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW); } catch { return bad("it cannot be opened"); }
+  // O_NONBLOCK: a FIFO swapped in at this path must fail the isFile check below, never block the open.
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return bad("it cannot be opened"); }
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) throw new Error("it is not a regular file");
@@ -110,14 +111,18 @@ export async function verifyRelaySignature(payload: Buffer, signature: Buffer, o
   }
   const trust = openTrustFile(o);
   if (!trust.ok) return { ok: false, status: 500, code: "trust-file", error: trust.error };
-  const dir = mkdtempSync(join(tmpdir(), "relay-sig-"));
+  let dir: string | undefined;
   try {
+    dir = mkdtempSync(join(tmpdir(), "relay-sig-"));
     const sigPath = join(dir, "sig");
     writeFileSync(sigPath, signature, { mode: 0o600 });
     // fd 3 in the child is the descriptor validated above; /dev/fd/3 reopens that same inode, never the path.
+    // The relay key is accepted only as a software ED25519 key (GOOD requires "with ED25519 key"); a hardware ED25519-SK key is refused by design.
     const r = await run(o.sshKeygen ?? "/usr/bin/ssh-keygen", ["-Y", "verify", "-f", "/dev/fd/3", "-I", RELAY_IDENTITY, "-n", RELAY_NAMESPACE, "-s", sigPath], payload, trust.fd);
     if (r === null) return { ok: false, status: 500, code: "verifier-unavailable", error: "signature check unavailable: ssh-keygen could not run" };
     if (r.timedOut) return { ok: false, status: 500, code: "verifier-unavailable", error: "signature check unavailable: ssh-keygen timed out" };
+    // A verifier killed by a signal gave no verdict: that is an outage, not a bad signature.
+    if (r.code === null) return { ok: false, status: 500, code: "verifier-unavailable", error: "signature check unavailable: ssh-keygen was terminated" };
     // The trust file must still be the bytes that were checked: a change during verification voids it.
     const again = Buffer.alloc(trust.bytes.length);
     const n = readSync(trust.fd, again, 0, again.length, 0);
@@ -127,8 +132,11 @@ export async function verifyRelaySignature(payload: Buffer, signature: Buffer, o
     const m = r.code === 0 ? GOOD.exec(r.stdout) : null;
     if (!m) return { ok: false, status: 403, code: "bad-signature", error: "signature refused: not a valid signature by mk's relay key" };
     return { ok: true, fingerprint: m[1]!, trust_path: trust.path, trust_sha256: trust.sha };
+  } catch {
+    // A scratch-directory, write or read fault is the verifier being unavailable, never a verdict on the signature.
+    return { ok: false, status: 500, code: "verifier-unavailable", error: "signature check unavailable: the verifier could not be prepared" };
   } finally {
     closeSync(trust.fd);
-    rmSync(dir, { recursive: true, force: true });
+    if (dir !== undefined) { try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } }
   }
 }

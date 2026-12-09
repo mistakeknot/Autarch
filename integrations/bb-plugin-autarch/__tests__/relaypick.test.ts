@@ -2,15 +2,18 @@
 // with surface "claude-code", only when the signature, the signing time, the pick id, the revision and the option all hold.
 // Throwaway keys and a temp trust file only; the production key, trust file and signing path are never touched.
 import { randomUUID } from "node:crypto";
-import { chmodSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { Asks } from "../asks.js";
 import { Catchup } from "../catchup.js";
 import { homeCli } from "../cli.js";
 import { buildFeed, renderLine } from "../feed.js";
-import { canonicalJson, relayCardView, relayPick, SIGNED_AT_MAX_AGE_MS, SIGNED_AT_MAX_SKEW_MS } from "../relaypick.js";
+import { canonicalJson, hasDuplicateKeys, relayCardView, relayPick, SIGNED_AT_MAX_AGE_MS, SIGNED_AT_MAX_SKEW_MS } from "../relaypick.js";
+import { verifyRelaySignature } from "../relaysig.js";
 import { cleanupEnvs, opened, pollN, rig, type Rig } from "./card-rig.js";
-import { cleanupKeys, makeSigner, makeTrust, sign, type Signer, type Trust } from "./relay-keys.js";
+import { cleanupKeys, makeSigner, makeTrust, sign, tempDir, type Signer, type Trust } from "./relay-keys.js";
 
 afterEach(() => { cleanupEnvs(); cleanupKeys(); });
 
@@ -74,7 +77,7 @@ describe("a signed relay pick", () => {
     const p = payloadFor(w, KEY);
     expect(await relayPick(envelope(w, p), w.deps())).toMatchObject({ ok: true });
     await pollN(w.r, 6);
-    const text = w.r.fake.comments.map((c: any) => String(c.body ?? c.text ?? "")).join("\n");
+    const text = w.r.fake.comments.map((c) => c.body).join("\n");
     expect(text).toContain("via Claude Code");
     expect(text).toContain("session sess-1 on mac.local");
     expect(text).toContain(w.s.fingerprint);
@@ -92,7 +95,7 @@ describe("a signed relay pick", () => {
     expect(w.r.svc.store.pickByPickId("browser-pick")).toMatchObject({ surface: "home", by: "mk" });
     expect(relays(w.r)).toBe(0);
     await pollN(w.r, 6);
-    expect(w.r.fake.comments.map((c: any) => String(c.body ?? c.text ?? "")).join("\n")).not.toContain("via Claude Code");
+    expect(w.r.fake.comments.map((c) => c.body).join("\n")).not.toContain("via Claude Code");
     const feed = buildFeed(w.r.db, "Autarch", "thr_a", Date.parse(w.r.env.now()));
     expect([...feed.own, ...feed.project].map(renderLine).join("\n")).not.toContain("via Claude Code");
   });
@@ -108,7 +111,7 @@ describe("a signed relay pick", () => {
     const { w, g1 } = await ready({ ask: { questions: QUESTIONS, options: [] } });
     const p = payloadFor(w, KEY, { option_id: "answers", answers: { ui: "web", pace: "turns" } });
     expect(await relayPick(envelope(w, p), w.deps())).toMatchObject({ ok: true, option_id: "answers" });
-    const pick = w.r.svc.store.pickByPickId(p.pick_id) as unknown as { reason: string; surface: string };
+    const pick = w.r.svc.store.pickByPickId(p.pick_id)!;
     expect(pick.surface).toBe("claude-code");
     expect(pick.reason).toContain("Web");
     expect(pick.reason).toContain("Turn-based");
@@ -374,5 +377,155 @@ describe("relay-card and relay-pick on the home CLI", () => {
     const { w } = await ready();
     const cli = homeCli({ svc: w.r.svc, asks: new Asks(w.r.svc), catchup: new Catchup(w.r.svc, w.r.dele), rule: (i, o, rs, c) => w.r.dele.rule(i, o, rs, c), isVizier: () => false });
     expect((await Promise.resolve(cli.run(["relay-pick", "--request", "{}"], {}))).exitCode).toBe(1);
+  });
+});
+
+describe("review fixes for the relay pick", () => {
+  const epoch = new Date("1970-01-01T00:00:00.000Z").toISOString();
+
+  describe("stats", () => {
+    it("counts a relayed pick as claude-code, never as cli", async () => {
+      const { w } = await ready();
+      expect(await relayPick(envelope(w, payloadFor(w, KEY)), w.deps())).toMatchObject({ ok: true });
+      expect(w.r.svc.stats(epoch).picks_by_surface).toEqual({ "claude-code": 1 });
+    });
+    it("still counts a browser pick as home", async () => {
+      const { w, g1 } = await ready();
+      expect(w.r.mkPick(g1.id, "browser-pick")).toMatchObject({ ok: true });
+      expect(w.r.svc.stats(epoch).picks_by_surface).toEqual({ home: 1 });
+    });
+  });
+
+  describe("a card the Mac may not sign", () => {
+    it("a closed card (a canceled override or Bring back) is neither shown nor pickable, and stays closed", async () => {
+      const { w } = await ready();
+      const p = payloadFor(w, KEY);
+      w.r.db.prepare("UPDATE cards SET state = 'closed' WHERE card_key = ?").run(KEY);
+      expect(relayCardView(w.r.svc, KEY)).toMatchObject({ ok: false, status: 409 });
+      expect(await relayPick(envelope(w, p), w.deps())).toMatchObject({ ok: false, status: 409 });
+      expect(picks(w.r).n).toBe(0);
+      expect(relays(w.r)).toBe(0);
+      expect(w.r.db.prepare("SELECT state FROM cards WHERE card_key = ?").get(KEY)).toMatchObject({ state: "closed" });
+    });
+    it("a held card is not shown, and a pick signed before the hold is refused", async () => {
+      const { w } = await ready();
+      const p = payloadFor(w, KEY);
+      expect(w.r.svc.hold(KEY, "waiting on the script", "thr_viz", { until: "2099-01-05" })).toMatchObject({ ok: true });
+      expect(relayCardView(w.r.svc, KEY)).toMatchObject({ ok: false, status: 409 });
+      expect(await relayPick(envelope(w, p), w.deps())).toMatchObject({ ok: false, status: 409 });
+      expect(picks(w.r).n).toBe(0);
+    });
+    it("a card whose project root is not verified is not shown, and a pick on it is refused", async () => {
+      const { w } = await ready();
+      const p = payloadFor(w, KEY);
+      w.r.db.prepare("UPDATE cards SET root_state = 'unverified' WHERE card_key = ?").run(KEY);
+      expect(relayCardView(w.r.svc, KEY)).toMatchObject({ ok: false, status: 403 });
+      expect(await relayPick(envelope(w, p), w.deps())).toMatchObject({ ok: false, status: 403 });
+      expect(picks(w.r).n).toBe(0);
+    });
+  });
+
+  describe("payload text: parse first, then scan for repeated keys", () => {
+    const TRUNCATED = ["[1", '{"a":[1}', "[", "[[[", '{"a":[1,2', '{"a":1', '{"a"', '{"a":', "{", '{"a":"x', '"abc', "[1,", '[1 2]', '{"a" 1}', '{"a":1 "b":2}', "[1}", '{"a":1]'];
+    it("the duplicate-key scan still reads ordinary JSON correctly", () => {
+      const valid = '{"a":[1,{"b":2},[3,"x"]],"c":{"d":null,"e":true},"f":"g\\"h"}';
+      expect(hasDuplicateKeys(valid)).toBe(false);
+      expect(hasDuplicateKeys(' { "a" : [ 1 , 2 ] , "b" : { } } ')).toBe(false);
+      expect(hasDuplicateKeys("[]")).toBe(false);
+      expect(hasDuplicateKeys('{"a":{"k":1},"b":{"k":2}}')).toBe(false);
+      expect(hasDuplicateKeys('{"a":1,"a":2}')).toBe(true);
+      expect(hasDuplicateKeys('{"a":[{"k":1,"k":2}]}')).toBe(true);
+    });
+    it("a signed payload that is truncated JSON is refused as not JSON, with nothing recorded", async () => {
+      const { w } = await ready();
+      for (const t of TRUNCATED) {
+        expect(await relayPick(envelope(w, t), w.deps()), t).toMatchObject({ ok: false, status: 400, error: "payload is not JSON" });
+      }
+      expect(await relayPick(envelope(w, "{nope"), w.deps())).toMatchObject({ ok: false, status: 400, error: "payload is not JSON" });
+      expect(await relayPick(envelope(w, canonicalJson(payloadFor(w, KEY)).replace('"v":1', '"v":1,"v":1')), w.deps())).toMatchObject({ ok: false, status: 400, error: "payload repeats a key" });
+      expect(picks(w.r).n).toBe(0);
+    });
+  });
+
+  describe("the verifier reports its own faults as server faults and leaks nothing", () => {
+    const fds = () => readdirSync("/proc/self/fd").length;
+    it("a temp directory that cannot be made is a 500 verifier fault, and the trust descriptor is closed", async () => {
+      const { w } = await ready();
+      const e = envelope(w, payloadFor(w, KEY));
+      const before = fds();
+      const saved = process.env.TMPDIR;
+      process.env.TMPDIR = "/nonexistent-relay-tmp";
+      try {
+        for (let i = 0; i < 3; i++) expect(await relayPick(e, w.deps())).toMatchObject({ ok: false, status: 500 });
+      } finally {
+        if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved;
+      }
+      expect(fds()).toBe(before);
+      expect(picks(w.r).n).toBe(0);
+    });
+    it("an ssh-keygen killed by a signal is a 500 verifier fault, not a bad signature", async () => {
+      const { w } = await ready();
+      const dir = tempDir("relay-fake-");
+      const fake = join(dir, "ssh-keygen");
+      writeFileSync(fake, "#!/bin/sh\nkill -9 $$\n", { mode: 0o755 });
+      chmodSync(fake, 0o755);
+      const text = canonicalJson(payloadFor(w, KEY));
+      const r = await verifyRelaySignature(Buffer.from(text), sign(w.s, text), { ...w.t.verify, sshKeygen: fake });
+      expect(r).toMatchObject({ ok: false, status: 500, code: "verifier-unavailable" });
+    });
+    it("a trust path that is a named pipe is refused at once instead of blocking the open", async () => {
+      const { w } = await ready();
+      rmSync(w.t.path);
+      execFileSync("/usr/bin/mkfifo", [w.t.path]);
+      const text = canonicalJson(payloadFor(w, KEY));
+      expect(await verifyRelaySignature(Buffer.from(text), sign(w.s, text), w.t.verify)).toMatchObject({ ok: false, status: 500, code: "trust-file" });
+    });
+  });
+
+  describe("the relay-pick command", () => {
+    it("reports an unexpected failure as a server fault (exit 3) and not as a crash", async () => {
+      const { w } = await ready();
+      const cli = homeCli({
+        svc: w.r.svc, asks: new Asks(w.r.svc), catchup: new Catchup(w.r.svc, w.r.dele),
+        rule: (i, o, rs, c) => w.r.dele.rule(i, o, rs, c), isVizier: () => false,
+        relayPick: () => Promise.reject(new Error("database is locked")),
+      });
+      const out = await Promise.resolve(cli.run(["relay-pick", "--request", JSON.stringify(envelope(w, payloadFor(w, KEY)))], {}));
+      expect(out.exitCode).toBe(3);
+    });
+    it("takes the largest request the payload and signature limits allow", async () => {
+      const { RELAY_REQUEST_LIMIT } = await import("../cli.js");
+      const { PAYLOAD_MAX_BYTES, SIGNATURE_MAX_BYTES } = await import("../relaysig.js");
+      const b64 = (n: number) => Math.ceil(n / 3) * 4;
+      const widest = JSON.stringify({ payload_b64: "A".repeat(b64(PAYLOAD_MAX_BYTES)), signature_b64: "A".repeat(b64(SIGNATURE_MAX_BYTES)) });
+      expect(Buffer.byteLength(widest)).toBeLessThanOrEqual(RELAY_REQUEST_LIMIT);
+    });
+    it("a reason longer than the payload can carry is refused in the schema, and the longest one that fits is not", async () => {
+      const { w } = await ready();
+      expect(await relayPick(envelope(w, payloadFor(w, KEY, { reason: "x".repeat(1001) })), w.deps())).toMatchObject({ ok: false, status: 400, error: "payload refused: reason" });
+      expect(picks(w.r).n).toBe(0);
+      // Three UTF-8 bytes a character (the widest plain text) times 1000 stays well inside the 8 KiB payload.
+      expect(await relayPick(envelope(w, payloadFor(w, KEY, { reason: "\u3042".repeat(1000) })), w.deps())).toMatchObject({ ok: true });
+    });
+  });
+
+  describe("relay_picks stays append-only", () => {
+    it("INSERT OR REPLACE cannot overwrite a recorded row", async () => {
+      const { w } = await ready();
+      const p = payloadFor(w, KEY);
+      await relayPick(envelope(w, p), w.deps());
+      expect(() => w.r.db.exec(`INSERT OR REPLACE INTO relay_picks (pick_id, decision_id, card_key, signer_fingerprint, signer_identity, namespace, session_id, host, signed_at, verified_at, payload_sha256, payload_b64, signature_b64, trust_path, trust_sha256)
+        SELECT pick_id, decision_id, card_key, signer_fingerprint, signer_identity, namespace, session_id, 'forged', signed_at, verified_at, payload_sha256, payload_b64, signature_b64, trust_path, trust_sha256 FROM relay_picks`)).toThrow();
+      expect(w.r.db.prepare("SELECT host FROM relay_picks").get()).toMatchObject({ host: "mac.local" });
+      expect(relays(w.r)).toBe(1);
+    });
+    it("a relay row needs mk's cli pick on the same decision", async () => {
+      const { w, g1 } = await ready();
+      const insert = (pickId: string) => w.r.db.prepare(`INSERT INTO relay_picks VALUES (?, ?, 'K', 'SHA256:x', 'mk-clavain', 'citadel-pick', 's', 'h', 't', 't', 'x', 'x', 'x', '/p', 'x')`).run(pickId, g1.id);
+      expect(w.r.mkPick(g1.id, "browser-pick")).toMatchObject({ ok: true });
+      expect(() => insert("browser-pick")).toThrow(); // surface is home, not cli
+      expect(() => insert("no-such-pick")).toThrow();
+      expect(relays(w.r)).toBe(0);
+    });
   });
 });
