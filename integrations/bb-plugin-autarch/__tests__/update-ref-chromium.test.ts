@@ -116,6 +116,42 @@ describe("reference field in a real browser", () => {
     expect(await calls()).toEqual([[B, "QUAL-TYPED"]]);
   });
 
+  for (const [name, tail] of [["LF", "\n"], ["CRLF", "\r\n"]] as const) {
+    run(`recovers when the same valid text is pasted again over a selection after a refusal (${name})`, async () => {
+      const valid = "QUAL-2026.12/abc_9:x@y+z";
+      await paste(valid);
+      expect(await alertText().count()).toBe(0);
+      await field().selectText();
+      await paste(valid + tail);
+      expect(await alertText().count()).toBe(1);
+      expect(await request().isDisabled()).toBe(true);
+      await request().evaluate((el) => (el as HTMLButtonElement).click());
+      expect(await calls()).toEqual([]);
+      await field().selectText();
+      await paste(valid);
+      expect(await alertText().count()).toBe(0);
+      expect(await request().isDisabled()).toBe(false);
+      expect(await field().inputValue()).toBe(valid);
+      await request().click();
+      expect(await calls()).toEqual([[B, valid]]);
+    });
+  }
+
+  run("a refusal followed by a same-value paste does not carry the reference to a newer target", async () => {
+    const valid = "QUAL-SAME";
+    await paste(valid);
+    await field().selectText();
+    await paste(valid + "\n");
+    expect(await request().isDisabled()).toBe(true);
+    await field().selectText();
+    await paste(valid);
+    expect(await alertText().count()).toBe(0);
+    await show(C);
+    expect(await field().inputValue()).toBe("");
+    await request().click();
+    expect(await calls()).toEqual([[C, null]]);
+  });
+
   run("never submits the field's earlier contents after a refused paste", async () => {
     await field().fill("QUAL-ABC");
     await paste("x\n");

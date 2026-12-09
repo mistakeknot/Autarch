@@ -191,6 +191,21 @@ describe("optional qualification reference entry", () => {
     expect(onRequest).toHaveBeenCalledTimes(1);
     expect(onRequest).toHaveBeenCalledWith(B, "QUAL-ABCD");
   });
+  it("recovers when the same valid text is inserted again, though the value does not change", () => {
+    const onRequest = mount(base);
+    type("QUAL-SAME");
+    expect(clipboardPaste("QUAL-SAME\n")).toBe(true);
+    expect(errorText()).not.toBeNull();
+    expect(button().disabled).toBe(true);
+    // Replacing the selection with identical text leaves the value as it was, so no input event follows.
+    expect(clipboardPaste("QUAL-SAME")).toBe(false);
+    expect(beforeInput("insertFromPaste", { dropped: "QUAL-SAME" })).toBe(false);
+    expect(errorText()).toBeNull();
+    expect(button().disabled).toBe(false);
+    act(() => button().click());
+    expect(onRequest).toHaveBeenCalledTimes(1);
+    expect(onRequest).toHaveBeenCalledWith(B, "QUAL-SAME");
+  });
   it("forgets a refused insertion when the target commit changes", () => {
     const onRequest = mount(base);
     expect(clipboardPaste("x\n")).toBe(true);
