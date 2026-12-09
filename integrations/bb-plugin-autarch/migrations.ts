@@ -632,6 +632,8 @@ BEGIN SELECT RAISE(IGNORE); END;
 // their Mac and Claude Code relayed is stored as surface 'cli' with exactly one row here. Readers expose that pick's surface as
 // "claude-code". The row is written in the pick's own transaction, so a pick_id is "seen" if and only if the pick exists, and the
 // verified bytes it was signed over stay with the pick. A reader that predates this table still sees an ordinary pick by mk.
+// WITHOUT ROWID: the table has no hidden rowid, so an INSERT OR REPLACE has only the two identities below to collide on, and
+// the no_replace trigger refuses both before SQLite can delete the earlier row without firing the DELETE trigger.
 const V10 = `
 CREATE TABLE relay_picks (
   pick_id TEXT PRIMARY KEY REFERENCES picks(pick_id),
@@ -649,7 +651,7 @@ CREATE TABLE relay_picks (
   signature_b64 TEXT NOT NULL,
   trust_path TEXT NOT NULL,
   trust_sha256 TEXT NOT NULL
-);
+) WITHOUT ROWID;
 CREATE TRIGGER relay_picks_match_pick BEFORE INSERT ON relay_picks
 WHEN NOT EXISTS (SELECT 1 FROM picks p WHERE p.pick_id = NEW.pick_id AND p.decision_id = NEW.decision_id AND p."by" = 'mk' AND p.surface = 'cli')
 BEGIN SELECT RAISE(ABORT, 'a relay record needs mk''s pick on the same decision'); END;

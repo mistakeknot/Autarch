@@ -19,7 +19,18 @@ export const RELAY_NAMESPACE = "citadel-pick";
 export const RELAY_IDENTITY = "mk-clavain";
 export const RELAY_SIGNERS_PATH = "/etc/autarch/relay-allowed-signers";
 export const SIGNERS_MAX_BYTES = 64 * 1024;
-export const PAYLOAD_MAX_BYTES = 8 * 1024;
+/**
+ * The longest reason a relayed pick may carry, in UTF-16 code units: what the Mac signer allows, and the same number the
+ * browser "own words" box allows (OTHER_MAX in service.ts, kept equal by a test). The Mac signer and the relay schema count a
+ * character outside the basic plane as two units; the browser box counts code points, so it takes at least as many.
+ */
+export const RELAY_REASON_MAX = 20000;
+/**
+ * The widest signed payload. A reason holds no control character and no lone surrogate (the schema refuses both), so JSON
+ * spells each of its units in at most three UTF-8 bytes; the rest of the payload (eleven short fields and at most eight
+ * answers) is far under 8 KiB. Every other size limit on the relay path derives from this one.
+ */
+export const PAYLOAD_MAX_BYTES = 3 * RELAY_REASON_MAX + 8 * 1024;
 export const SIGNATURE_MAX_BYTES = 4 * 1024;
 const VERIFY_TIMEOUT_MS = 10_000;
 
@@ -136,7 +147,8 @@ export async function verifyRelaySignature(payload: Buffer, signature: Buffer, o
     // A scratch-directory, write or read fault is the verifier being unavailable, never a verdict on the signature.
     return { ok: false, status: 500, code: "verifier-unavailable", error: "signature check unavailable: the verifier could not be prepared" };
   } finally {
-    closeSync(trust.fd);
+    // Each cleanup step is its own best effort, so a failed close cannot leave the scratch directory behind.
+    try { closeSync(trust.fd); } catch { /* best effort */ }
     if (dir !== undefined) { try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } }
   }
 }

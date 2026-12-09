@@ -642,11 +642,11 @@ export class Service {
     if (!ask) return UNREADABLE_PICK;
     if (revision(ask) !== d.revision) return { ok: false, status: 500, error: "stored revision does not match the stored decision" };
     if (d.source === "card") {
-      // Revision 3: an ask on a project with no verified root cannot be ruled, by anyone, until the root is bound.
-      const c = this.db.prepare("SELECT root_state FROM cards WHERE task_id = ?").get(String(d.task_id)) as { root_state: string | null } | undefined;
-      if (c?.root_state !== "verified") return { ok: false, status: 403, error: "Project not bound: add a root to rule this" };
-      // A held card is greyed out; a page opened before the hold must not rule it.
-      if (this.holdOf(String(d.task_id))) return { ok: false, status: 409, error: "this card is on hold; the vizier releases it when its script or question is current" };
+      // An unbound or held card is not rulable, by anyone; a relayed pick also needs a card that is open and present (a person's own
+      // pick on a closed card still rules it). Checked here for a clear early refusal, and again inside the pick's own
+      // transaction (below), where no other writer can change the card between the check and the write.
+      const refusal = this.cardRefusal(String(d.task_id), relay !== undefined);
+      if (refusal) return { ok: false, ...refusal };
     }
     // A real option with the id "other" wins: it is picked as a normal option. mk's free-text answer (which always carries
     // his words in `reason` from the Home box) is refused for that ask, with a clear error.
@@ -762,7 +762,7 @@ export class Service {
     let res;
     try {
       res = this.store.recordPick(
-        { decision_id: decisionId, pick_id: pickId, option_id: optionId, revision: rev, by, surface, reason: storedReason, params_hash: hash, approval, guard: () => entryGuard?.() ?? guard?.() ?? null,
+        { decision_id: decisionId, pick_id: pickId, option_id: optionId, revision: rev, by, surface, reason: storedReason, params_hash: hash, approval, guard: () => entryGuard?.() ?? guard?.() ?? (d.source === "card" ? this.cardRefusal(String(d.task_id), relay !== undefined) : null),
           ...(owned ? { capture: () => { capturePick(this.store, decisionId, "live", this.now()); } } : {}), ...(relay ? { relay } : {}) },
         obligations,
         cardWrites,
@@ -1525,6 +1525,23 @@ export class Service {
   }
   holds(): Record<string, Hold> {
     return Object.fromEntries(Object.entries(this.readHolds()).map(([id, h]) => [id, copyHold(h)]));
+  }
+  /**
+   * Why a card cannot be ruled right now, or null when it can. Always: a project with no verified root (revision 3: bind the
+   * root first) and a hold (a held card is greyed out; a page opened before the hold must not rule it). With `strict` (a relayed
+   * pick): also a card that is gone or closed. A person's own pick on a closed card still rules it, as before. It reads only the
+   * cards row and the hold, so it is the same answer before a pick and inside the pick's transaction.
+   */
+  cardRefusal(taskId: string, strict = false): { status: number; error: string } | null {
+    const c = this.db.prepare("SELECT card_key, state, root_state, deleted_at FROM cards WHERE task_id = ?").get(taskId) as
+      { card_key: string | null; state: string | null; root_state: string | null; deleted_at: string | null } | undefined;
+    if (strict) {
+      if (!c || c.deleted_at !== null) return { status: 404, error: "the card is gone" };
+      if (c.state === "closed") return { status: 409, error: `card ${c.card_key ?? taskId} is closed` };
+    }
+    if (c?.root_state !== "verified") return { status: 403, error: "Project not bound: add a root to rule this" };
+    if (this.holdOf(taskId)) return { status: 409, error: "this card is on hold; the vizier releases it when its script or question is current" };
+    return null;
   }
   holdOf(taskId: string | null | undefined): Hold | null {
     const h = taskId ? this.rawHolds()[taskId] : undefined;

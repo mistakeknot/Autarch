@@ -400,7 +400,9 @@ export function homeCli(p: HomeCliParts) {
         summary: "Read a card's live decision, revision and options for a signed relay pick (read-only; grants nothing)",
         positionals: [{ name: "key", description: "The card key, for example ABC-123.", required: true }],
         run({ positionals }) {
-          const r = relayCardView(svc, positionals.key);
+          let r;
+          // The store may still be opening (the service is a lazy view of it): that is "not ready" (exit 3), never an uncaught throw.
+          try { r = relayCardView(svc, positionals.key); } catch { return err(3, "home is not ready; nothing was read, try again shortly"); }
           return r.ok ? out(r.view) : err(exitFor(r.status), r.error);
         },
       }),
@@ -410,7 +412,7 @@ export function homeCli(p: HomeCliParts) {
         options: { request: { type: "string", stdin: true, required: true, description: "JSON {payload_b64, signature_b64}: the signed payload bytes and the OpenSSH signature, both base64." } },
         async run({ options }) {
           if (!p.relayPick) return err(1, "relay-pick is not available");
-          if (Buffer.byteLength(options.request, "utf8") > RELAY_REQUEST_LIMIT) return err(2, "request too large");
+          if (Buffer.byteLength(options.request, "utf8") > RELAY_REQUEST_LIMIT) return err(2, `request too large: a relay pick request is at most ${RELAY_REQUEST_LIMIT} bytes`);
           let env: unknown;
           try { env = JSON.parse(options.request); } catch { return err(2, "the request is not JSON"); }
           let r;

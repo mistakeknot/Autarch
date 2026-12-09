@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Asks } from "../asks.js";
 import { Catchup } from "../catchup.js";
 import { homeCli } from "../cli.js";
@@ -269,9 +269,24 @@ describe("a signed relay pick", () => {
     });
     it("a request that is not a base64 envelope, or is oversize", async () => {
       const { w } = await ready();
-      for (const bad of [null, {}, { payload_b64: "x", signature_b64: "y" }, { payload_b64: 1, signature_b64: 2 }, { payload_b64: "a".repeat(40_000), signature_b64: "AAAA" }, "text"]) {
+      const { PAYLOAD_MAX_BYTES } = await import("../relaysig.js");
+      const over = "a".repeat(Math.ceil((PAYLOAD_MAX_BYTES + 1) / 3) * 4 + 4);
+      for (const bad of [null, {}, { payload_b64: "x", signature_b64: "y" }, { payload_b64: 1, signature_b64: 2 }, { payload_b64: over, signature_b64: "AAAA" }, "text"]) {
         expect(await relayPick(bad, w.deps()), JSON.stringify(bad).slice(0, 30)).toMatchObject({ ok: false, status: 400 });
       }
+      expectNothing(w);
+    });
+    it("names what is wrong with a request: not base64 versus too large", async () => {
+      const { w } = await ready();
+      const { PAYLOAD_MAX_BYTES } = await import("../relaysig.js");
+      const over = "a".repeat(Math.ceil((PAYLOAD_MAX_BYTES + 1) / 3) * 4 + 4);
+      const notB64 = await relayPick({ payload_b64: "not base64!", signature_b64: "AAAA" }, w.deps());
+      expect(notB64).toMatchObject({ ok: false, status: 400 });
+      expect((notB64 as { error: string }).error).toMatch(/must be base64/);
+      const tooBig = await relayPick({ payload_b64: over, signature_b64: "AAAA" }, w.deps());
+      expect(tooBig).toMatchObject({ ok: false, status: 400 });
+      expect((tooBig as { error: string }).error).toMatch(/larger than the .*byte limit/);
+      expect((tooBig as { error: string }).error).not.toMatch(/must be base64/);
       expectNothing(w);
     });
     it("an unavailable verifier changes nothing and is reported as a server fault", async () => {
@@ -425,6 +440,88 @@ describe("review fixes for the relay pick", () => {
     });
   });
 
+  describe("eligibility is re-checked inside the recording transaction", () => {
+    // The card changes after the request was read and checked, in the window before the pick is recorded: the transaction
+    // itself must refuse, with nothing recorded and no relay evidence.
+    const changes: Record<string, { status: number; change: (w: World) => void }> = {
+      held: { status: 409, change: (w) => { expect(w.r.svc.hold(KEY, "waiting on the script", "thr_viz", { until: "2099-01-05" })).toMatchObject({ ok: true }); } },
+      closed: { status: 409, change: (w) => { w.r.db.prepare("UPDATE cards SET state = 'closed' WHERE card_key = ?").run(KEY); } },
+      deleted: { status: 404, change: (w) => { w.r.db.prepare("UPDATE cards SET deleted_at = ? WHERE card_key = ?").run(w.r.env.now(), KEY); } },
+      unbound: { status: 403, change: (w) => { w.r.db.prepare("UPDATE cards SET root_state = 'unbound' WHERE card_key = ?").run(KEY); } },
+    };
+    for (const [name, { status, change }] of Object.entries(changes)) {
+      it(`a card that becomes ${name} between the checks and the transaction is refused, and nothing is recorded`, async () => {
+        const { w, g1 } = await ready();
+        const e = envelope(w, payloadFor(w, KEY));
+        const real = w.r.svc.withValidatedPick.bind(w.r.svc);
+        const spy = vi.spyOn(w.r.svc, "withValidatedPick").mockImplementation(((...a: Parameters<typeof real>) => { change(w); return real(...a); }) as typeof real);
+        const out = await relayPick(e, w.deps());
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(out).toMatchObject({ ok: false, status });
+        expect(picks(w.r).n).toBe(0);
+        expect(relays(w.r)).toBe(0);
+        expect(w.r.svc.store.decision(g1.id)).toMatchObject({ id: g1.id });
+        expect(w.r.db.prepare("SELECT state FROM cards WHERE card_key = ?").get(KEY)).not.toMatchObject({ state: "ruled" });
+      });
+    }
+    it("a person's own pick on a closed card still rules it (only a relayed pick needs an open card)", async () => {
+      const { w, g1 } = await ready();
+      w.r.db.prepare("UPDATE cards SET state = 'closed' WHERE card_key = ?").run(KEY);
+      expect(w.r.mkPick(g1.id, "browser-after-close")).toMatchObject({ ok: true });
+      expect(picks(w.r).n).toBe(1);
+    });
+    it("the eligible case still records one pick and one relay row (the check does not refuse a good card)", async () => {
+      const { w } = await ready();
+      const spy = vi.spyOn(w.r.svc, "withValidatedPick");
+      expect(await relayPick(envelope(w, payloadFor(w, KEY)), w.deps())).toMatchObject({ ok: true });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(picks(w.r).n).toBe(1);
+      expect(relays(w.r)).toBe(1);
+    });
+  });
+
+  describe("a card whose option carries an on_pick declaration", () => {
+    const declaration = { schema: 1, target_thread: "thr_target", reversible: true, subject: { kind: "none" }, ruling: { bead: null, under: [] } };
+    const ask = { options: [{ id: "a", label: "Blue", kind: "instruction", instruction: "Use blue.", reversible: true, on_pick: declaration }, { id: "b", label: "Wait", kind: "ruling-only" }] };
+    const evidence = async (id: string) => ({ schema: 1 as const, thread_id: id, title: "Work", project_id: "p", project_name: "Project", archived: false, deleted: false, observed_at: "2026-01-01T00:00:00Z" });
+    async function onPickWorld() {
+      const r = rig({ svc: { readTargetEvidence: evidence } }); const s = makeSigner(); const t = makeTrust([s]);
+      const w: World = { r, s, t, deps: () => ({ svc: r.svc, verify: t.verify, now: () => r.env.clock.t }) };
+      r.enableDelegation();
+      const c = await opened(r, { ask, blocks: "thread:thr_target" });
+      KEY = c.t.key;
+      return { w, ...c };
+    }
+    it("is recorded through the validated entry, as claude-code, with its relay evidence", async () => {
+      const { w, g1 } = await onPickWorld();
+      const p = payloadFor(w, KEY);
+      const out = await relayPick(envelope(w, p), w.deps());
+      expect(out).toMatchObject({ ok: true, decision_id: g1.id, option_id: "a" });
+      expect(w.r.svc.store.pickByPickId(p.pick_id)).toMatchObject({ by: "mk", surface: "claude-code" });
+      expect(relays(w.r)).toBe(1);
+    });
+    it("is still refused when the card is held in the window before the transaction", async () => {
+      const { w } = await onPickWorld();
+      const e = envelope(w, payloadFor(w, KEY));
+      const real = w.r.svc.withValidatedPick.bind(w.r.svc);
+      vi.spyOn(w.r.svc, "withValidatedPick").mockImplementation(((...a: Parameters<typeof real>) => { w.r.svc.hold(KEY, "waiting", "thr_viz", { until: "2099-01-05" }); return real(...a); }) as typeof real);
+      expect(await relayPick(e, w.deps())).toMatchObject({ ok: false, status: 409 });
+      expect(picks(w.r).n).toBe(0);
+      expect(relays(w.r)).toBe(0);
+    });
+  });
+
+  describe("answers: the Mac signer's shape and a cap", () => {
+    it("refuses more answers than a card can ask, and an answer id the Mac would not sign", async () => {
+      const { w } = await ready({ ask: { questions: QUESTIONS, options: [] } });
+      const many = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`q${i}`, "x"]));
+      for (const answers of [many, { "has space": "web", pace: "turns" }, { ui: "web", pace: "x".repeat(200) }]) {
+        expect(await relayPick(envelope(w, payloadFor(w, KEY, { option_id: "answers", answers })), w.deps()), JSON.stringify(answers).slice(0, 40)).toMatchObject({ ok: false, status: 400 });
+      }
+      expect(picks(w.r).n).toBe(0);
+    });
+  });
+
   describe("payload text: parse first, then scan for repeated keys", () => {
     const TRUNCATED = ["[1", '{"a":[1}', "[", "[[[", '{"a":[1,2', '{"a":1', '{"a"', '{"a":', "{", '{"a":"x', '"abc', "[1,", '[1 2]', '{"a" 1}', '{"a":1 "b":2}', "[1}", '{"a":1]'];
     it("the duplicate-key scan still reads ordinary JSON correctly", () => {
@@ -500,12 +597,46 @@ describe("review fixes for the relay pick", () => {
       const widest = JSON.stringify({ payload_b64: "A".repeat(b64(PAYLOAD_MAX_BYTES)), signature_b64: "A".repeat(b64(SIGNATURE_MAX_BYTES)) });
       expect(Buffer.byteLength(widest)).toBeLessThanOrEqual(RELAY_REQUEST_LIMIT);
     });
-    it("a reason longer than the payload can carry is refused in the schema, and the longest one that fits is not", async () => {
+    it("takes the Mac signer's whole reason limit, in UTF-16 units, and refuses one unit more", async () => {
+      const { RELAY_REASON_MAX } = await import("../relaypick.js");
+      expect(RELAY_REASON_MAX).toBe(20000);
       const { w } = await ready();
-      expect(await relayPick(envelope(w, payloadFor(w, KEY, { reason: "x".repeat(1001) })), w.deps())).toMatchObject({ ok: false, status: 400, error: "payload refused: reason" });
+      const over = await relayPick(envelope(w, payloadFor(w, KEY, { reason: "x".repeat(RELAY_REASON_MAX + 1) })), w.deps());
+      expect(over).toMatchObject({ ok: false, status: 400 });
+      expect((over as { error: string }).error).toContain("reason");
+      expect((over as { error: string }).error).toContain(String(RELAY_REASON_MAX));
       expect(picks(w.r).n).toBe(0);
-      // Three UTF-8 bytes a character (the widest plain text) times 1000 stays well inside the 8 KiB payload.
-      expect(await relayPick(envelope(w, payloadFor(w, KEY, { reason: "\u3042".repeat(1000) })), w.deps())).toMatchObject({ ok: true });
+      // Three UTF-8 bytes a unit is the widest plain text; it still fits the payload limit.
+      expect(await relayPick(envelope(w, payloadFor(w, KEY, { reason: "\u3042".repeat(RELAY_REASON_MAX) })), w.deps())).toMatchObject({ ok: true });
+    });
+    it("counts an astral character as two units: 10000 fit, 10001 do not", async () => {
+      const { w } = await ready();
+      const over = await relayPick(envelope(w, payloadFor(w, KEY, { reason: "\u{1F600}".repeat(10001) })), w.deps());
+      expect(over).toMatchObject({ ok: false, status: 400 });
+      expect(picks(w.r).n).toBe(0);
+      expect(await relayPick(envelope(w, payloadFor(w, KEY, { reason: "\u{1F600}".repeat(10000) })), w.deps())).toMatchObject({ ok: true });
+    });
+    it("refuses a reason with control characters or a lone surrogate, as the Mac signer does", async () => {
+      const { w } = await ready();
+      for (const reason of ["a\u0000b", "a\u0007b", "a\u001bb", "a\u007fb", "a\ud800b", "a\udc00b"]) {
+        expect(await relayPick(envelope(w, payloadFor(w, KEY, { reason })), w.deps()), JSON.stringify(reason)).toMatchObject({ ok: false, status: 400 });
+      }
+      expect(picks(w.r).n).toBe(0);
+      // Newlines and tabs are ordinary text in a reason.
+      expect(await relayPick(envelope(w, payloadFor(w, KEY, { reason: "line one\n\tline two" })), w.deps())).toMatchObject({ ok: true });
+    });
+    it("keeps the server, payload and CLI envelope limits derived from the one reason limit", async () => {
+      const { RELAY_REASON_MAX } = await import("../relaypick.js");
+      const sig = await import("../relaysig.js");
+      expect(sig.RELAY_REASON_MAX).toBe(RELAY_REASON_MAX);
+      expect(sig.PAYLOAD_MAX_BYTES).toBeGreaterThanOrEqual(3 * RELAY_REASON_MAX);
+      // The browser box allows the same number (it counts code points, so it takes at least as many characters).
+      const { OTHER_MAX } = await import("../service.js");
+      expect(OTHER_MAX).toBe(RELAY_REASON_MAX);
+      const { homeMethods } = await import("../contract.js");
+      const base = { decision_id: "d", option_id: "o", revision: "r", pick_id: "p" };
+      expect(homeMethods.pick.input.safeParse({ ...base, reason: "x".repeat(RELAY_REASON_MAX) }).success).toBe(true);
+      expect(homeMethods.pick.input.safeParse({ ...base, reason: "x".repeat(RELAY_REASON_MAX + 1) }).success).toBe(false);
     });
   });
 

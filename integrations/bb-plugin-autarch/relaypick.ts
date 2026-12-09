@@ -10,7 +10,7 @@ import { readStoredAsk } from "./askbody.js";
 import { ANSWERS_OPTION_ID, OTHER_OPTION_ID, type Service } from "./service.js";
 import { isOwnWordsForm } from "./ownwords.js";
 import type { RelayEvidence } from "./store.js";
-import { PAYLOAD_MAX_BYTES, SIGNATURE_MAX_BYTES, verifyRelaySignature, RELAY_IDENTITY, RELAY_NAMESPACE, type VerifyOptions } from "./relaysig.js";
+import { PAYLOAD_MAX_BYTES, RELAY_REASON_MAX, SIGNATURE_MAX_BYTES, verifyRelaySignature, RELAY_IDENTITY, RELAY_NAMESPACE, type VerifyOptions } from "./relaysig.js";
 
 export const SIGNED_AT_MAX_AGE_MS = 10 * 60_000;
 export const SIGNED_AT_MAX_SKEW_MS = 60_000;
@@ -29,12 +29,14 @@ export interface RelayDeps {
 
 const refuse = (status: number, error: string): RelayOutcome => ({ ok: false, status, error });
 
-/** Strict base64: the standard alphabet, padded, no whitespace. Anything else is refused rather than repaired. */
-function decode64(s: unknown, max: number): Buffer | null {
-  if (typeof s !== "string" || s.length === 0 || s.length > Math.ceil(max / 3) * 4 + 4) return null;
-  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(s)) return null;
+/** Strict base64: the standard alphabet, padded, no whitespace. Anything else is refused rather than repaired; a size over the limit is its own refusal. */
+type Decoded = { ok: true; bytes: Buffer } | { ok: false; why: "not-base64" | "too-large" };
+function decode64(s: unknown, max: number): Decoded {
+  if (typeof s !== "string" || s.length === 0) return { ok: false, why: "not-base64" };
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(s)) return { ok: false, why: "not-base64" };
   const b = Buffer.from(s, "base64");
-  return b.length > 0 && b.length <= max && b.toString("base64") === s ? b : null;
+  if (b.length === 0 || b.toString("base64") !== s) return { ok: false, why: "not-base64" };
+  return b.length > max ? { ok: false, why: "too-large" } : { ok: true, bytes: b };
 }
 
 /** JSON with sorted keys and no whitespace: the one form a signed payload may take. */
@@ -49,8 +51,8 @@ export function canonicalJson(v: unknown): string {
  * True when any object in the JSON text repeats a key, or when the text is not well-formed JSON at all (the caller
  * cannot vouch for it). JSON.parse keeps the last duplicate, so a signature could cover a value the reader never sees.
  *
- * Termination: every loop iteration either consumes at least one character or throws, and each read past the end of
- * the text throws, so the scanner always ends. `i` only moves forward and is bounded by the text length plus one step.
+ * Ordinary input: the caller runs it after `JSON.parse` has accepted the text, so the "not well-formed" answer is a
+ * defensive fallback. The scanner only moves forward and treats a read past the end of the text as malformed.
  */
 export function hasDuplicateKeys(text: string): boolean {
   let i = 0;
@@ -112,8 +114,20 @@ export function hasDuplicateKeys(text: string): boolean {
   } catch { return true; }
 }
 
-/** A relayed reason is short: 1000 characters of even the widest escapes (six bytes each) still fit PAYLOAD_MAX_BYTES with every other field at its limit. */
-export const RELAY_REASON_MAX = 1000;
+/** The relayed reason limit is the signer's (one source: relaysig.ts). Zod's `max` counts code points, so the schema counts UTF-16 code units itself, as the Mac does. */
+export { RELAY_REASON_MAX };
+/** Printable text only, as the Mac signer requires: no control character other than tab and line feed, no DEL, no lone surrogate. */
+const plainReason = (t: string): boolean => {
+  if (!t.isWellFormed()) return false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    if ((c < 0x20 && c !== 0x09 && c !== 0x0a) || c === 0x7f) return false;
+  }
+  return true;
+};
+// An answer names a question and an option, as the Mac signer requires; a multi-pick ask has at most eight questions.
+const answerId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
+const MAX_ANSWERS = 8;
 const word = (max: number) => z.string().min(1).max(max).regex(/^[\x21-\x7e]+$/);
 const PayloadSchema = z.object({
   v: z.literal(1),
@@ -122,8 +136,8 @@ const PayloadSchema = z.object({
   option_id: word(128),
   revision: word(128),
   pick_id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
-  reason: z.string().max(RELAY_REASON_MAX).nullable(),
-  answers: z.record(z.string().min(1).max(128), z.string().min(1).max(128)).nullable(),
+  reason: z.string().refine((t) => t.length <= RELAY_REASON_MAX).refine(plainReason).nullable(),
+  answers: z.record(answerId, answerId).refine((o) => Object.keys(o).length <= MAX_ANSWERS).nullable(),
   session_id: z.string().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/),
   host: z.string().min(1).max(255).regex(/^[A-Za-z0-9._-]+$/),
   signed_at: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/),
@@ -138,10 +152,9 @@ function openDecision(svc: Service, key: string): { ok: true; card: CardRow; d: 
   if (cards.length === 0) return { ok: false, status: 404, error: `no card ${JSON.stringify(key)}` };
   if (cards.length > 1) return { ok: false, status: 409, error: `card key ${JSON.stringify(key)} is not unique` };
   const card = cards[0]!;
-  // The same refusals the browser pick makes: a closed, unbound or held card is not rulable, by anyone.
-  if (card.state === "closed") return { ok: false, status: 409, error: `card ${key} is closed` };
-  if (card.root_state !== "verified") return { ok: false, status: 403, error: "Project not bound: add a root to rule this" };
-  if (svc.holdOf(card.task_id)) return { ok: false, status: 409, error: "this card is on hold; the vizier releases it when its script or question is current" };
+  // The same refusals the browser pick makes, from the one place that decides them. The pick repeats them inside its transaction.
+  const refusal = svc.cardRefusal(card.task_id, true);
+  if (refusal) return { ok: false, ...refusal };
   const rows = svc.store.db.prepare(
     `SELECT d.* FROM decisions d WHERE d.source = 'card' AND d.kind = 'decide' AND d.task_id = ? AND d.withdrawn_at IS NULL AND d.resolved_at IS NULL
        AND NOT EXISTS (SELECT 1 FROM decisions r WHERE r.supersedes = d.id)
@@ -188,9 +201,12 @@ export async function relayPick(env: unknown, deps: RelayDeps): Promise<RelayOut
   const { svc } = deps;
   if (!svc.ready()) return refuse(503, "home is not ready");
   const e = env as Partial<RelayEnvelope> | null;
-  const payload = decode64(e?.payload_b64, PAYLOAD_MAX_BYTES);
-  const sig = decode64(e?.signature_b64, SIGNATURE_MAX_BYTES);
-  if (!payload || !sig) return refuse(400, "the request is not a signed pick: payload and signature must be base64");
+  const payloadIn = decode64(e?.payload_b64, PAYLOAD_MAX_BYTES);
+  const sigIn = decode64(e?.signature_b64, SIGNATURE_MAX_BYTES);
+  if (!payloadIn.ok) return refuse(400, payloadIn.why === "too-large" ? `the signed payload is larger than the ${PAYLOAD_MAX_BYTES}-byte limit` : "the request is not a signed pick: payload_b64 must be base64");
+  if (!sigIn.ok) return refuse(400, sigIn.why === "too-large" ? `the signature is larger than the ${SIGNATURE_MAX_BYTES}-byte limit` : "the request is not a signed pick: signature_b64 must be base64");
+  const payload = payloadIn.bytes;
+  const sig = sigIn.bytes;
 
   // 1. Whose bytes are these? Nothing below runs on unverified bytes.
   const v = await verifyRelaySignature(payload, sig, deps.verify);
@@ -204,7 +220,10 @@ export async function relayPick(env: unknown, deps: RelayDeps): Promise<RelayOut
   try { raw = JSON.parse(text); } catch { return refuse(400, "payload is not JSON"); }
   if (hasDuplicateKeys(text)) return refuse(400, "payload repeats a key");
   const parsed = PayloadSchema.safeParse(raw);
-  if (!parsed.success) return refuse(400, `payload refused: ${parsed.error.issues[0]?.path.join(".") || "shape"}`);
+  if (!parsed.success) {
+    const field = parsed.error.issues[0]?.path.join(".") || "shape";
+    return refuse(400, field === "reason" ? `payload refused: reason must be at most ${RELAY_REASON_MAX} UTF-16 code units of printable text` : `payload refused: ${field}`);
+  }
   const p = parsed.data;
   if (canonicalJson(p) !== text) return refuse(400, "payload is not in canonical form");
 
@@ -246,8 +265,10 @@ export async function relayPick(env: unknown, deps: RelayDeps): Promise<RelayOut
     trust_path: v.trust_path, trust_sha256: v.trust_sha256,
   };
   const reason = p.reason === null || p.reason === "" ? undefined : p.reason;
+  // `guard` is the on_pick entry guard (undefined for any other card). Card eligibility is not passed in: Service.pick checks it
+  // itself, inside the transaction that records the pick.
   const r = await svc.withValidatedPick(decisionId, (guard) =>
-    svc.pick(decisionId, p.option_id, p.revision, p.pick_id, "mk", "claude-code", reason, guard, undefined, p.answers ?? undefined, guard, relay));
+    svc.pick(decisionId, p.option_id, p.revision, p.pick_id, "mk", "claude-code", reason, undefined, undefined, p.answers ?? undefined, guard, relay));
   if (!r.ok) return refuse(r.status, r.error);
   // 200 means an identical retry of a pick that is already recorded: for a relay that is a replay, never a second success.
   if (r.status === 200) return refuse(409, "replay: this pick id was already used");

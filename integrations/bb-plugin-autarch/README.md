@@ -48,7 +48,7 @@ not the calling thread, is the authority. The request is `{payload_b64, signatur
   file every relay pick is refused with a server error (exit 3), and nothing is recorded.
 - A signed payload is accepted once (replay is refused), only inside a ten-minute window,
   only for the card's live decision and revision, and never for a closed, held or unbound card.
-- Reasons are at most 1000 characters.
+- Reasons are at most 20000 UTF-16 code units (a character outside the basic plane counts as two), the Mac signer's limit (the browser's own-words box uses the same number), and printable text only; the signed payload may be up to 69632 bytes.
 - Schema version 10 adds the `relay_picks` table, so this plugin version needs the deploy
   path that supports schema migrations; the automated plugin-code deploy refuses it.
 
