@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Store } from "../store.js";
 import { RequestReminders, type ReminderRequestSource, type RequestReminderSources } from "../request-reminders.js";
 import type { WakeSdk } from "../wakes.js";
@@ -39,19 +39,20 @@ function fixture(initial = owner, file = ":memory:") {
     thread === initial && ref.startsWith("wake:") && since === original ? { id: ref, at: acceptedAt } : null);
   const send = vi.fn<WakeSdk["send"]>(async () => ({ delivery: "sent" }));
   const removeQueued = vi.fn(async () => {});
-  const reply = vi.fn(async (task: string, comment: string, actor: string) => task === source.task && comment === "comment-one" && actor === initial);
+  const reply = vi.fn<RequestReminderSources["reply"]>(async (task, comment, actor) => task === source.task && comment === "comment-one" && actor === initial);
   const route = vi.fn<RequestReminderSources["route"]>(async (tid, _project, explicitOwner) => {
     const found = routes[tid as keyof typeof routes];
     return found?.role === "coordinator" && explicitOwner ? { ...found, role: "owner" } : found ?? null;
   });
   const queuedList = vi.fn<WakeSdk["queuedList"]>(async () => []);
+  const target = vi.fn<RequestReminderSources["target"]>(async (_actor, to) => to === successor || to === coordinator);
   let now = acceptedAt;
   let enabled = true;
   const create = () => new RequestReminders(store, {
     now: () => now, sources, eligible: () => true, deliver,
-    route, send, removeQueued, queuedList, reply, enabled: () => enabled,
+    route, target, send, removeQueued, queuedList, reply, enabled: () => enabled,
   });
-  return { create, source, second, sources, routes, deliver, send, reply, removeQueued, route, queuedList,
+  return { create, source, second, sources, routes, deliver, send, reply, removeQueued, route, target, queuedList,
     store: () => store,
     time(value: number) { now = value; },
     observationOnly() { enabled = false; },
@@ -245,4 +246,84 @@ it("still reminds the owner after the deadline when the next responsible agent i
   expect(f.send.mock.calls.map(([message]) => message.threadId)).toEqual([owner]);
   await runner.tick();
   expect(f.send.mock.calls.map(([message]) => message.threadId)).toEqual([owner, coordinator]);
+});
+
+describe("explicit actions without a delivery receipt", () => {
+  // The card's project name differs from the BB project, so timer routing refuses the request and no receipt is ever stored.
+  function unrouted() {
+    const f = fixture();
+    f.sources.mockReturnValue([f.source]);
+    f.route.mockResolvedValue(null);
+    f.deliver.mockResolvedValue(null);
+    return f;
+  }
+
+  it("links a reply from the assignment start without recording an acceptance", async () => {
+    const f = unrouted();
+    f.reply.mockImplementation(async (task, comment, actor, since) =>
+      task === f.source.task && comment === "comment-one" && actor === owner && since === original);
+    const runner = f.create();
+    await runner.tick();
+    expect(runner.list(owner)).toEqual([expect.objectContaining({ request: f.source.id, accepted: false })]);
+    expect(await runner.answer(f.source.id, successor, "comment-one")).toBe(false);
+    expect(await runner.answer(f.source.id, owner, "comment-one")).toBe(true);
+    expect(await runner.answer(f.source.id, owner, "comment-one")).toBe(true);
+    expect(await runner.answer(f.source.id, owner, "comment-two")).toBe(false);
+    expect(runner.list(owner)).toEqual([]);
+    f.time(acceptedAt + 60 * minute);
+    await f.create().tick();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("keeps the delivered-at cutoff when a receipt is known", async () => {
+    const f = fixture();
+    f.sources.mockReturnValue([f.source]);
+    await f.create().tick();
+    f.reply.mockImplementation(async (_task, _comment, _actor, since) => since === acceptedAt);
+    expect(await f.create().answer(f.source.id, owner, "comment-one")).toBe(true);
+  });
+
+  it("refuses a reply when the evidence is rejected or a receipt appears during the check", async () => {
+    const f = unrouted();
+    const runner = f.create();
+    await runner.tick();
+    f.reply.mockResolvedValueOnce(false);
+    expect(await runner.answer(f.source.id, owner, "comment-one")).toBe(false);
+    f.route.mockImplementation(async tid => ({ project, role: "owner", next: tid === owner ? coordinator : vizier }));
+    f.reply.mockImplementationOnce(async () => {
+      f.deliver.mockResolvedValue({ id: f.source.ref, at: acceptedAt });
+      await runner.tick();
+      return true;
+    });
+    expect(await runner.answer(f.source.id, owner, "comment-one")).toBe(false);
+    expect(runner.list(owner)).toEqual([expect.objectContaining({ accepted: true })]);
+  });
+
+  it("transfers before any receipt and starts the successor clock only at its own delivery", async () => {
+    const f = unrouted();
+    const runner = f.create();
+    await runner.tick();
+    expect(await runner.transfer(f.source.id, successor, coordinator)).toBe(false);
+    expect(await runner.transfer(f.source.id, owner, owner)).toBe(false);
+    expect(await runner.transfer(f.source.id, owner, successor)).toBe(true);
+    expect(await runner.transfer(f.source.id, owner, successor)).toBe(true);
+    expect(f.target).toHaveBeenCalledWith(owner, successor);
+    expect(f.send).toHaveBeenCalledTimes(1);
+    expect(f.send.mock.calls[0]).toEqual([expect.objectContaining({ threadId: successor, input: expect.stringContaining("transferred to you") })]);
+    expect(runner.list(owner)).toEqual([]);
+    expect(runner.list(successor)).toEqual([expect.objectContaining({ request: f.source.id, accepted: false })]);
+    f.time(acceptedAt + 60 * minute);
+    await f.create().tick();
+    expect(f.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a target the explicit-target check excludes", async () => {
+    const f = unrouted();
+    f.target.mockResolvedValue(false);
+    const runner = f.create();
+    await runner.tick();
+    expect(await runner.transfer(f.source.id, owner, successor)).toBe(false);
+    expect(f.send).not.toHaveBeenCalled();
+    expect(runner.list(owner)).toHaveLength(1);
+  });
 });

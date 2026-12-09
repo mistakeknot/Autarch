@@ -137,6 +137,13 @@ async function route(bb: BbPluginApi, store: Store, recipient: string, project: 
     next: next && liveAgent(next) && next.id === vizier && next.title?.startsWith(VIZIER_TITLE_PREFIX) ? next.id : null };
 }
 
+/** Authorizes an explicit handoff target by live same-BB-project membership and the timer exclusions, not by the card's project name. */
+async function explicitTarget(bb: BbPluginApi, store: Store, actor: string, target: string): Promise<boolean> {
+  const [from, to] = await Promise.all([bb.sdk.threads.get({ threadId: actor }), bb.sdk.threads.get({ threadId: target })]);
+  return liveAgent(from) && from.id === actor && !!from.projectId && liveAgent(to) && to.id === target
+    && to.projectId === from.projectId && !NO_REMINDER_TIMER.test(to.title ?? "") && target !== store.setting("vizierThreadId");
+}
+
 const signal = z.discriminatedUnion("action", [
   z.object({ action: z.literal("list") }).strict(),
   z.object({ action: z.literal("reply"), request: z.string().min(1).max(160), comment: z.string().min(1).max(160) }).strict(),
@@ -159,6 +166,7 @@ export function registerRequestReminders(bb: BbPluginApi, getStore: () => Store 
       eligible: source => stillEligible(store, source),
       deliver: (threadId, ref, since) => providerDelivery(bb.sdk.threads, threadId, ref, since),
       route: (threadId, project, explicitOwner) => route(bb, store, threadId, project, explicitOwner),
+      target: (actor, target) => explicitTarget(bb, store, actor, target),
       async reply(task, comment, actor, since) {
         const rows = await tasks.listComments(task);
         return rows.some(r => r.id === comment && r.taskId === task && r.kind === "agent"

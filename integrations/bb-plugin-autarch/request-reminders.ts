@@ -52,6 +52,9 @@ export interface RequestReminderSources {
   eligible(source: ReminderRequestSource): boolean;
   deliver(thread: string, ref: string, since: number): Promise<RequestDelivery | null>;
   route(thread: string, project: string, explicitOwner?: boolean): Promise<RequestRoute | null>;
+  /** Explicit handoff only: the target is live, in the actor's live BB project and not an excluded recipient.
+   * Unlike `route`, it never compares the card's project name or enumerates the project. */
+  target(actor: string, target: string): Promise<boolean>;
   reply(task: string, comment: string, actor: string, since: number): Promise<boolean>;
   enabled(source: ReminderRequestSource): boolean;
   send: WakeSdk["send"];
@@ -131,12 +134,16 @@ export class RequestReminders {
   async answer(request: string, actor: string, comment: string): Promise<boolean> {
     if (!opaqueId.safeParse(comment).success) return false;
     const row = await this.actorRequest(request, actor);
-    if (!row?.delivery || row.recipient !== actor || !this.s.eligible(row.source)) return false;
+    if (!row || row.recipient !== actor || !this.s.eligible(row.source)) return false;
     if (row.answer) return row.answer.actor === actor && row.answer.comment === comment;
-    if (!await this.s.reply(row.source.task, comment, actor, row.delivery.at)) return false;
+    // A deliberate task reply needs no delivery receipt. Without one, the
+    // assignment start bounds the evidence; a known receipt keeps its stricter cutoff.
+    if (!await this.s.reply(row.source.task, comment, actor, row.delivery?.at ?? row.since)) return false;
     const recorded = this.durable(() => {
       const fresh = this.get(request);
-      if (!fresh?.delivery || fresh.epoch !== row.epoch || !this.s.eligible(fresh.source)) return false;
+      // A receipt that appeared during the await could make the comment older than the acceptance cutoff.
+      if (!fresh || fresh.epoch !== row.epoch || fresh.recipient !== actor
+          || fresh.delivery?.at !== row.delivery?.at || !this.s.eligible(fresh.source)) return false;
       if (fresh.answer) return fresh.answer.actor === actor && fresh.answer.comment === comment;
       if (this.store.setting(REPLY_PREFIX + comment) !== undefined) return false;
       this.store.setSetting(REPLY_PREFIX + comment, request);
@@ -151,12 +158,11 @@ export class RequestReminders {
     const row = await this.actorRequest(request, actor);
     if (!row || row.answer || !this.s.eligible(row.source)) return false;
     if (row.transfer?.from === actor && row.transfer.to === target) return true;
-    if (row.recipient !== actor || !row.delivery || actor === target) return false;
-    const route = await this.s.route(target, row.source.project, target === row.source.recipient && row.source.explicitOwner);
-    if (!route || route.project !== row.source.project) return false;
+    // The assigned recipient may hand off before any delivery receipt exists; the successor's clock still starts at its own delivery.
+    if (row.recipient !== actor || actor === target || !await this.s.target(actor, target)) return false;
     const claimed = this.durable(() => {
       const fresh = this.get(request);
-      if (!fresh?.delivery || fresh.epoch !== row.epoch || fresh.answer || !this.s.eligible(fresh.source)) return null;
+      if (!fresh || fresh.epoch !== row.epoch || fresh.recipient !== actor || fresh.answer || !this.s.eligible(fresh.source)) return null;
       const epoch = fresh.epoch + 1;
       const key = digest([request, epoch, "transfer"]);
       const ref = `reminder-transfer:${key}`;
@@ -246,8 +252,11 @@ export class RequestReminders {
     this.collect();
     const row = this.get(request);
     if (row?.recipient === actor && !row.delivery && this.s.eligible(row.source)) {
-      const route = await this.s.route(actor, row.source.project, actor === row.source.recipient && row.source.explicitOwner);
-      if (route?.project === row.source.project) await this.observe(row, route);
+      // Best effort: a missing receipt must not block an explicit action, so a failed or non-matching route is only a missing observation.
+      try {
+        const route = await this.s.route(actor, row.source.project, actor === row.source.recipient && row.source.explicitOwner);
+        if (route?.project === row.source.project) await this.observe(row, route);
+      } catch { /* explicit actions fall back to the assignment start */ }
       return this.get(request);
     }
     return row;
