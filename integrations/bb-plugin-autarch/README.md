@@ -35,6 +35,23 @@ events. The scan is proportional to that delta rather than the whole history;
 only pilot metrics are materialized in memory.
 Rollback needs no manual dedup reset: older writers append above the watermark.
 
+## Signed relay picks
+
+`bb home relay-card KEY` reads a card's live decision, revision and options (read-only).
+`bb home relay-pick --request-stdin` records a pick that was signed on the operator's own
+machine with an OpenSSH key (`ssh-keygen -Y sign`, namespace `citadel-pick`); the signature,
+not the calling thread, is the authority. The request is `{payload_b64, signature_b64}`.
+
+- The signer's public key must be listed in `/etc/autarch/relay-allowed-signers`, a file
+  owned by root inside root-owned directories and writable by no one else (identity
+  `mk-clavain`; software ED25519 keys only, hardware `-sk` keys are refused). Without that
+  file every relay pick is refused with a server error (exit 3), and nothing is recorded.
+- A signed payload is accepted once (replay is refused), only inside a ten-minute window,
+  only for the card's live decision and revision, and never for a closed, held or unbound card.
+- Reasons are at most 20000 UTF-16 code units (a character outside the basic plane counts as two), the Mac signer's limit (the browser's own-words box uses the same number), and printable text only; the signed payload may be up to 69632 bytes.
+- Schema version 10 adds the `relay_picks` table, so this plugin version needs the deploy
+  path that supports schema migrations; the automated plugin-code deploy refuses it.
+
 ## UI components
 
 `components/ui/` is vendored source you own (the shadcn model): edit the

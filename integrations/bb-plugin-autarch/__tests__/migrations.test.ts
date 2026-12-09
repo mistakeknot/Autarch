@@ -1136,3 +1136,61 @@ describe("v4 migration (moves)", () => {
     db.close();
   });
 });
+
+describe("v10 migration (relay picks evidence)", () => {
+  const v9Only = MIGRATIONS.filter((m) => m.version <= 9);
+  const triggers = (db: Database.Database) => (db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'relay_picks' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
+
+  it("upgrades a real v9 database: the table and its guards are added, the reader fence does not move, nothing existing changes", () => {
+    const old = new Database(file);
+    migrate(old, { codeVersion: 9, migrations: v9Only });
+    const before = migrate(old, { codeVersion: 9, migrations: v9Only });
+    expect(old.prepare("SELECT name FROM sqlite_master WHERE name = 'relay_picks'").get()).toBeUndefined();
+    old.prepare("INSERT INTO cards(task_id, state) VALUES ('T1','open')").run();
+    old.close();
+
+    const db = new Database(file);
+    const after = migrate(db);
+    expect(after.schemaVersion).toBe(10);
+    // Expand-only: the version older readers must meet is the one the v9 database already demanded.
+    expect(after.minReaderVersion).toBe(before.minReaderVersion);
+    expect(db.prepare("SELECT COUNT(*) c FROM cards").get()).toEqual({ c: 1 });
+    expect(db.prepare("SELECT COUNT(*) c FROM relay_picks").get()).toEqual({ c: 0 });
+    expect(triggers(db)).toEqual(["relay_picks_immutable", "relay_picks_match_pick", "relay_picks_no_replace", "relay_picks_permanent"]);
+    // A table with no hidden rowid: a replacing insert can collide only on the pick id or the decision id, which a trigger refuses.
+    expect((db.prepare("SELECT sql FROM sqlite_master WHERE name = 'relay_picks'").get() as { sql: string }).sql).toMatch(/WITHOUT ROWID/);
+    expect(db.prepare("SELECT version FROM migration_log WHERE version = 10").get()).toEqual({ version: 10 });
+    // Migrating again is a no-op.
+    expect(migrate(db)).toEqual(after);
+    db.close();
+  });
+
+  it("a v9 reader still opens the upgraded database", () => {
+    const db = new Database(file);
+    migrate(db);
+    expect(() => migrate(db, { codeVersion: 9, migrations: v9Only })).not.toThrow();
+    db.close();
+  });
+
+  it("INSERT OR REPLACE on relay_picks cannot overwrite a row, by pick id or by decision id, and no row can be edited or removed", () => {
+    const s = openStore(file);
+    const db = s.db;
+    const base = decision({ id: "d1" });
+    s.insertDecision(base);
+    s.recordPick(pickOf("d1", { pick_id: "p1", by: "mk", surface: "cli" }));
+    const row = (over: Record<string, string> = {}) => ({ pick_id: "p1", decision_id: "d1", host: "mac.local", ...over });
+    const insert = (verb: string, o: Record<string, string> = {}) => {
+      const r = row(o);
+      return db.prepare(`${verb} INTO relay_picks (pick_id, decision_id, card_key, signer_fingerprint, signer_identity, namespace, session_id, host, signed_at, verified_at, payload_sha256, payload_b64, signature_b64, trust_path, trust_sha256)
+        VALUES (?, ?, 'ABC-123', 'SHA256:x', 'mk-clavain', 'citadel-pick', 's', ?, 't', 't', 'x', 'x', 'x', '/p', 'x')`).run(r.pick_id, r.decision_id, r.host);
+    };
+    insert("INSERT");
+    expect(() => insert("INSERT OR REPLACE", { host: "other.local" })).toThrow();
+    expect(() => insert("INSERT OR REPLACE", { pick_id: "p2", host: "other.local" })).toThrow();
+    expect(() => insert("INSERT OR IGNORE", { host: "other.local" })).toThrow();
+    expect(db.prepare("SELECT COUNT(*) c, MIN(host) host FROM relay_picks").get()).toEqual({ c: 1, host: "mac.local" });
+    expect(() => db.prepare("UPDATE relay_picks SET host = 'x'").run()).toThrow();
+    expect(() => db.prepare("DELETE FROM relay_picks").run()).toThrow();
+    s.db.close();
+  });
+});

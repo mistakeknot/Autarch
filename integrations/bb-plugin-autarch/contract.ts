@@ -169,7 +169,7 @@ export const homeCliMap = {
 export const cliOnlyVerbs = [
   "capabilities", "target",
   "ask", "get", "viewing", "progress", "resolve", "withdraw", "binding", "bind", "hold", "hold-ended", "unhold",
-  "unbind", "rule", "handoff", "approval check", "report", "note", "pushes", "moves",
+  "unbind", "rule", "relay-card", "relay-pick", "handoff", "approval check", "report", "note", "pushes", "moves",
 ] as const;
 
 /** The summary of a verb that mirrors an RPC method. */

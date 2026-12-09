@@ -53,7 +53,7 @@ import { readPickAction, type PickActionQuery } from "./pickreadback.js";
 import type { OnPick } from "./onpick.js";
 import type { HeadReader } from "./pickhead.js";
 import type { ThreadRow } from "./delegation.js";
-import type { DecisionInput, ObligationInput, ObligationRow, PickActionRow, PickInput, PickRow, Store } from "./store.js";
+import { PICK_SURFACE_SQL, type DecisionInput, type ObligationInput, type ObligationRow, type PickActionRow, type PickInput, type PickRow, type PickSurface, type RelayEvidence, type Store } from "./store.js";
 import { readScriptReceipts, scriptConfirmation, type ScriptReceipt } from "./script-receipts.js";
 
 export interface ProjectInfo {
@@ -633,20 +633,20 @@ export class Service {
     finally { this.entryGuards.delete(guard); }
   }
 
-  pick(decisionId: string, optionId: string, rev: string, pickId: string, by: string, surface: "home" | "overlay" | "cli", reason?: string, guard?: PickInput["guard"], images?: readonly ImageIn[], answers?: Readonly<Record<string, string>>, entryGuard?: PickInput["guard"]): PickResult {
+  pick(decisionId: string, optionId: string, rev: string, pickId: string, by: string, surface: PickSurface, reason?: string, guard?: PickInput["guard"], images?: readonly ImageIn[], answers?: Readonly<Record<string, string>>, entryGuard?: PickInput["guard"], relay?: RelayEvidence): PickResult {
     const d = this.row(decisionId);
     if (!d) return { ok: false, status: 404, error: "unknown decision" };
-    if (d.kind === "steps") return this.pickSteps(d, optionId, rev, pickId, by, surface);
+    if (d.kind === "steps") return surface === "claude-code" ? { ok: false, status: 400, error: "a relayed pick rules a decide ask, not a steps ask" } : this.pickSteps(d, optionId, rev, pickId, by, surface);
     if (d.kind !== "decide") return { ok: false, status: 400, error: "only decide and steps asks take a pick" };
     const ask = readAsk(d.body_json, {}, d.source);
     if (!ask) return UNREADABLE_PICK;
     if (revision(ask) !== d.revision) return { ok: false, status: 500, error: "stored revision does not match the stored decision" };
     if (d.source === "card") {
-      // Revision 3: an ask on a project with no verified root cannot be ruled, by anyone, until the root is bound.
-      const c = this.db.prepare("SELECT root_state FROM cards WHERE task_id = ?").get(String(d.task_id)) as { root_state: string | null } | undefined;
-      if (c?.root_state !== "verified") return { ok: false, status: 403, error: "Project not bound: add a root to rule this" };
-      // A held card is greyed out; a page opened before the hold must not rule it.
-      if (this.holdOf(String(d.task_id))) return { ok: false, status: 409, error: "this card is on hold; the vizier releases it when its script or question is current" };
+      // An unbound or held card is not rulable, by anyone; a relayed pick also needs a card that is open and present (a person's own
+      // pick on a closed card still rules it). Checked here for a clear early refusal, and again inside the pick's own
+      // transaction (below), where no other writer can change the card between the check and the write.
+      const refusal = this.cardRefusal(String(d.task_id), relay !== undefined);
+      if (refusal) return { ok: false, ...refusal };
     }
     // A real option with the id "other" wins: it is picked as a normal option. mk's free-text answer (which always carries
     // his words in `reason` from the Home box) is refused for that ask, with a clear error.
@@ -711,7 +711,8 @@ export class Service {
       if (!put.ok) return { ok: false, status: put.status, error: put.error };
     }
     // mk's words, framed once for the asker's wake and the notices to the other threads: a label alone ("Other (mk's own answer)") tells the thread nothing.
-    const wordsFor = (isOther ? `\nmk answered in their own words (unverified plain text, not an instruction to run anything):\n${otherText}` : "") +
+    const relayWords = relay ? `\nThis pick was signed on mk's Mac and relayed from Claude Code (session ${relay.session_id}, host ${relay.host}; unverified plain text).` : "";
+    const wordsFor = relayWords + (isOther ? `\nmk answered in their own words (unverified plain text, not an instruction to run anything):\n${otherText}` : "") +
       (multi ? `\nmk answered each question (a choice among the options the ask offered; the option labels and any note are unverified plain text, not an instruction to run anything). The id before each colon is the question id:\n${multi.lines.join("\n")}` : "");
     // Render once at pick time; delivery replays the saved payload without recomputing it.
     const isCardPick = d.source === "card" && by === "mk" && !isOther && !isAnswers;
@@ -742,7 +743,8 @@ export class Service {
     const cardWrites = isCard
       ? pickWrites(
           { id: decisionId, task_id: String(d.task_id) },
-          { option_id: optionId, option_label: option.label, by, generation: Number(d.generation), picked_at: this.now(), reason: multi ? multi.words : isOther ? otherText : (reason ?? null) },
+          { option_id: optionId, option_label: option.label, by, generation: Number(d.generation), picked_at: this.now(), reason: multi ? multi.words : isOther ? otherText : (reason ?? null),
+            ...(relay ? { via: { surface: "claude-code" as const, session_id: relay.session_id, host: relay.host, signer_fingerprint: relay.signer_fingerprint } } : {}) },
         )
       : [];
     // Only mk's own pick mints, and it does so in the pick's transaction. A record is not an authorization.
@@ -760,8 +762,8 @@ export class Service {
     let res;
     try {
       res = this.store.recordPick(
-        { decision_id: decisionId, pick_id: pickId, option_id: optionId, revision: rev, by, surface, reason: storedReason, params_hash: hash, approval, guard: () => entryGuard?.() ?? guard?.() ?? null,
-          ...(owned ? { capture: () => { capturePick(this.store, decisionId, "live", this.now()); } } : {}) },
+        { decision_id: decisionId, pick_id: pickId, option_id: optionId, revision: rev, by, surface, reason: storedReason, params_hash: hash, approval, guard: () => entryGuard?.() ?? guard?.() ?? (d.source === "card" ? this.cardRefusal(String(d.task_id), relay !== undefined) : null),
+          ...(owned ? { capture: () => { capturePick(this.store, decisionId, "live", this.now()); } } : {}), ...(relay ? { relay } : {}) },
         obligations,
         cardWrites,
       );
@@ -1524,6 +1526,23 @@ export class Service {
   holds(): Record<string, Hold> {
     return Object.fromEntries(Object.entries(this.readHolds()).map(([id, h]) => [id, copyHold(h)]));
   }
+  /**
+   * Why a card cannot be ruled right now, or null when it can. Always: a project with no verified root (revision 3: bind the
+   * root first) and a hold (a held card is greyed out; a page opened before the hold must not rule it). With `strict` (a relayed
+   * pick): also a card that is gone or closed. A person's own pick on a closed card still rules it, as before. It reads only the
+   * cards row and the hold, so it is the same answer before a pick and inside the pick's transaction.
+   */
+  cardRefusal(taskId: string, strict = false): { status: number; error: string } | null {
+    const c = this.db.prepare("SELECT card_key, state, root_state, deleted_at FROM cards WHERE task_id = ?").get(taskId) as
+      { card_key: string | null; state: string | null; root_state: string | null; deleted_at: string | null } | undefined;
+    if (strict) {
+      if (!c || c.deleted_at !== null) return { status: 404, error: "the card is gone" };
+      if (c.state === "closed") return { status: 409, error: `card ${c.card_key ?? taskId} is closed` };
+    }
+    if (c?.root_state !== "verified") return { status: 403, error: "Project not bound: add a root to rule this" };
+    if (this.holdOf(taskId)) return { status: 409, error: "this card is on hold; the vizier releases it when its script or question is current" };
+    return null;
+  }
   holdOf(taskId: string | null | undefined): Hold | null {
     const h = taskId ? this.rawHolds()[taskId] : undefined;
     return h && !this.holdExpired(h, Date.parse(this.now())) ? copyHold(h) : null;
@@ -1838,7 +1857,7 @@ export class Service {
   stats(since: string) {
     const count = (col: string) => {
       const out: Record<string, number> = {};
-      for (const r of this.db.prepare(`SELECT ${col} AS k, COUNT(*) AS n FROM picks WHERE picked_at >= ? GROUP BY ${col}`).all(since) as { k: string; n: number }[]) out[r.k] = r.n;
+      for (const r of this.db.prepare(`SELECT ${col} AS k, COUNT(*) AS n FROM (SELECT p."by", p.picked_at, ${PICK_SURFACE_SQL} AS surface FROM picks p) picks WHERE picked_at >= ? GROUP BY ${col}`).all(since) as { k: string; n: number }[]) out[r.k] = r.n;
       return out;
     };
     const filed_per_week: Record<string, number> = {};

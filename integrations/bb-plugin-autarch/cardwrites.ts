@@ -26,6 +26,8 @@ export interface PickPayload {
   generation: number | null;
   picked_at: string;
   reason: string | null;
+  /** A pick mk signed on their Mac and Claude Code relayed; the comment says so (bead mk-sla01.16). */
+  via?: { surface: "claude-code"; session_id: string; host: string; signer_fingerprint: string };
 }
 
 /** The rows a pick of a card generation inserts with the pick. The comment renders `by` from the pick. */
@@ -51,7 +53,8 @@ export function bringBackWrites(d: { id: string; task_id: string }, supersedes: 
 export function commentBody(id: string, payload: Partial<PickPayload>): string {
   const label = payload.option_label ?? payload.option_id ?? "?";
   const gen = payload.generation == null ? "" : ` generation ${payload.generation}`;
-  const lines = [`Ruled: ${label} (Home, advisory; ruled by: ${payload.by ?? "mk"})${gen}`];
+  const lines = [`Ruled: ${label} (Home, advisory; ruled by: ${payload.by ?? "mk"}${payload.via ? "; via Claude Code" : ""})${gen}`];
+  if (payload.via) lines.push(`Via Claude Code: session ${payload.via.session_id} on ${payload.via.host}; signed by key ${payload.via.signer_fingerprint}`);
   if (payload.by === "vizier" && payload.reason) lines.push(`Reason: ${payload.reason}`);
   if (payload.by === "auto" && payload.reason) lines.push(`Closed automatically, not by mk's click. Evidence: ${payload.reason}`);
   if ((payload.option_id === "other" || isOwnWordsForm(payload.option_id ?? "")) && payload.reason) lines.push("", "mk's answer (plain text):", payload.reason);

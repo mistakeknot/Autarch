@@ -20,7 +20,7 @@ import {
 export { BackupNotVerifiedError, QuiesceRequiredError } from "./backup.js";
 
 /** The schema version this code writes and the highest it can read. */
-export const CODE_VERSION = 9;
+export const CODE_VERSION = 10;
 
 export interface Migration {
   version: number;
@@ -628,6 +628,43 @@ WHEN (NEW.state <> 'closed' OR NEW.display_reason IS NOT NULL)
 BEGIN SELECT RAISE(IGNORE); END;
 `;
 
+// Signed relay picks (bead mk-sla01.16). Expand-only: `picks.surface` keeps its three stored values, and a pick mk signed on
+// their Mac and Claude Code relayed is stored as surface 'cli' with exactly one row here. Readers expose that pick's surface as
+// "claude-code". The row is written in the pick's own transaction, so a pick_id is "seen" if and only if the pick exists, and the
+// verified bytes it was signed over stay with the pick. A reader that predates this table still sees an ordinary pick by mk.
+// WITHOUT ROWID: the table has no hidden rowid, so an INSERT OR REPLACE has only the two identities below to collide on, and
+// the no_replace trigger refuses both before SQLite can delete the earlier row without firing the DELETE trigger.
+const V10 = `
+CREATE TABLE relay_picks (
+  pick_id TEXT PRIMARY KEY REFERENCES picks(pick_id),
+  decision_id TEXT NOT NULL UNIQUE REFERENCES picks(decision_id),
+  card_key TEXT NOT NULL,
+  signer_fingerprint TEXT NOT NULL,
+  signer_identity TEXT NOT NULL,
+  namespace TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  host TEXT NOT NULL,
+  signed_at TEXT NOT NULL,
+  verified_at TEXT NOT NULL,
+  payload_sha256 TEXT NOT NULL,
+  payload_b64 TEXT NOT NULL,
+  signature_b64 TEXT NOT NULL,
+  trust_path TEXT NOT NULL,
+  trust_sha256 TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TRIGGER relay_picks_match_pick BEFORE INSERT ON relay_picks
+WHEN NOT EXISTS (SELECT 1 FROM picks p WHERE p.pick_id = NEW.pick_id AND p.decision_id = NEW.decision_id AND p."by" = 'mk' AND p.surface = 'cli')
+BEGIN SELECT RAISE(ABORT, 'a relay record needs mk''s pick on the same decision'); END;
+-- INSERT OR REPLACE would delete the earlier row without firing the DELETE trigger: refuse any insert that reuses an identity.
+CREATE TRIGGER relay_picks_no_replace BEFORE INSERT ON relay_picks
+WHEN EXISTS (SELECT 1 FROM relay_picks WHERE pick_id = NEW.pick_id OR decision_id = NEW.decision_id)
+BEGIN SELECT RAISE(ABORT, 'relay evidence already exists'); END;
+CREATE TRIGGER relay_picks_immutable BEFORE UPDATE ON relay_picks
+BEGIN SELECT RAISE(ABORT, 'relay evidence is immutable'); END;
+CREATE TRIGGER relay_picks_permanent BEFORE DELETE ON relay_picks
+BEGIN SELECT RAISE(ABORT, 'relay evidence is permanent'); END;
+`;
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, sql: V1 },
   { version: 2, sql: V2 },
@@ -638,6 +675,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 7, sql: V7 },
   { version: 8, sql: V8 },
   { version: 9, sql: V9 },
+  { version: 10, sql: V10 },
 ];
 
 const META = `CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)`;

@@ -58,6 +58,8 @@ import { sdkAdapter, WakeLoop, type ThreadsLike, type WakeSdk } from "./wakes.js
 // Keep this import beside that store's existing wiring.
 
 import { readEvidence } from "./evidencestore.js";
+import { relayPick } from "./relaypick.js";
+import type { VerifyOptions } from "./relaysig.js";
 
 // Both schemas run at the wire boundary. Handler input/output are inferred
 // from the shared contract; app.tsx imports only its type.
@@ -186,7 +188,7 @@ export function createWakeTargetResolver(
  * until then RPC handlers refuse with "not ready" and the feed injects nothing. Returns the
  * RPC handlers so the caller registers them together with the other contract methods.
  */
-export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, deps: { serve?: Pick<ServeClient, "projects" | "health" | "healthy">; sdk?: WakeSdk; vizierSettings?: VizierSettingsSource } = {}) {
+export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, deps: { serve?: Pick<ServeClient, "projects" | "health" | "healthy">; sdk?: WakeSdk; vizierSettings?: VizierSettingsSource; /** Test seam: the signer-verification settings (a temp trust file); production leaves it unset and uses the pinned trust file. */ relayVerify?: VerifyOptions } = {}) {
   const updateDir = cfg.updateDir ?? join(homedir(), ".local", "state", "autarch-home-update");
   const updateEnv = (now: string) => ({ now, ...(cfg.updateTimerFile ? { timerFile: cfg.updateTimerFile } : {}) });
   const serve = deps.serve ?? new ServeClient({ addr: cfg.serveAddr, readToken: tokenReader(cfg.serveTokenFile) });
@@ -290,6 +292,14 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
       catchup: lazy((p) => p.catchup),
       waiting: () => waitingNow(need().svc, need().dele, need().catchup),
       rule: (id, option, reason, ctx) => need().dele.ruleResolved(id, option, reason, ctx),
+      relayPick: async (envelope) => {
+        // Before the store is open there is nothing to record into: say so (exit 3) rather than throw.
+        if (!parts) return { ok: false as const, status: 503, error: "home is not ready" };
+        const r = await relayPick(envelope, { svc: parts.svc, ...(deps.relayVerify ? { verify: deps.relayVerify } : {}) });
+        // A recorded relay pick moves the queue like a browser pick does.
+        if (r.ok) { parts?.caches.invalidate(); bb.realtime.publish("home-queue-changed", {}); }
+        return r;
+      },
       handoff: (to, ctx) => need().dele.handoff(to, ctx),
       bind: async (ref, home, by) => {
         const t = await resolveTasksProject(ref);

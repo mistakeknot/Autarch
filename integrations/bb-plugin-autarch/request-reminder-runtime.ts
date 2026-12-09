@@ -38,7 +38,7 @@ interface PickSource {
 // protected routing and automated rulings have their own producers.
 const PICK_SOURCE = `SELECT p.pick_id, p.picked_at, p.option_id, d.body_json,
     d.project, d.id AS decision, d.task_id, d.thread, d.owner_thread, w.recipient, w.op,
-    CASE WHEN p."by" = 'mk' AND p.surface IN ('home', 'overlay') AND d.source = 'card'
+    CASE WHEN p."by" = 'mk' AND (p.surface IN ('home', 'overlay') OR EXISTS (SELECT 1 FROM relay_picks rp WHERE rp.pick_id = p.pick_id)) AND d.source = 'card'
           AND p.revision = d.revision AND d.withdrawn_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM decisions successor WHERE successor.supersedes = d.id)
           AND d.resolved_at IS NULL AND w.id IS NOT NULL AND w.voided_at IS NULL
