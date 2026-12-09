@@ -4,6 +4,7 @@ import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/tes
 import { wireHome } from "../server.js";
 import { createStoreHandle } from "../store.js";
 import { ServeClient } from "../serve.js";
+import type { RequestEvent } from "../request-reminder-evidence.js";
 import { REQUEST_SIGNAL_TOOL } from "../request-reminder-runtime.js";
 import { decision, pickOf } from "./helpers.js";
 import { FakeSdk } from "./wakes-helpers.js";
@@ -34,10 +35,9 @@ async function run(check: (t: {
   harness.sdk.stub("projects.get", async () => ({ id: projectId, name: "BB project name" }) as Awaited<ReturnType<typeof bb.sdk.projects.get>>);
   let comments: unknown[] = [];
   harness.sdk.stub("plugins.callRpc", async () => ({ comments }));
-  harness.sdk.stub("threads.events.list", async () => ([
-    { type: "client/turn/requested", threadId: "thr_owner", seq: 1, createdAt: start,
-      data: { requestId: "request-1", originPluginId: "autarch", wakeRef: "wake:decision_fixture:pick_fixture" } },
-  ]) as unknown as Awaited<ReturnType<typeof bb.sdk.threads.events.list>>);
+  const requested: RequestEvent = { type: "client/turn/requested", threadId: "thr_owner", seq: 1, createdAt: start,
+    data: { requestId: "request-1", originPluginId: "autarch", wakeRef: "wake:decision_fixture:pick_fixture" } };
+  harness.sdk.stub("threads.events.list", async () => [requested] as Awaited<ReturnType<typeof bb.sdk.threads.events.list>>);
   wireHome(bb, handle, { serveAddr: "127.0.0.1:1", serveTokenFile: "/fixture", serveProjectDirs: [], autarchBin: "autarch" },
     { serve: new ServeClient({ addr: "127.0.0.1:1", readToken: () => "" }), sdk });
   const service = harness.runService("home-request-reminders");
