@@ -1,7 +1,8 @@
 import { it, expect, vi, afterEach } from "vitest";
 import Database from "better-sqlite3";
 import { applyOperator, homeAnswer, fileProtectedCard, loadConfig, timerActive, wireGovernor, prepareInboxes, resolveStorageRoot, readOverrides, type Exec } from "../governor-runtime.js";
-import { GovernorStore } from "../governor.js";
+import { Governor, GovernorStore, RELAY_ANSWER_HELD, type GovernorIO } from "../governor.js";
+import { migrate } from "../migrations.js";
 import { DEFAULTS } from "../governor-policy.js";
 import type { PluginsLike } from "../tasks.js";
 import { homeMethods } from "../contract.js";
@@ -77,6 +78,26 @@ it("rejects delegated, automatic and CLI picks for protected work", () => {
   }
   db.prepare(`UPDATE picks SET "by"='mk',surface='cli'`).run(); expect(homeAnswer(db, "CARD")).toBeNull();
   db.prepare(`UPDATE picks SET surface='overlay'`).run(); expect(homeAnswer(db, "CARD")).toBe("a"); db.close();
+});
+it("returns an explicit held result for relay-backed picks and keeps pre-v10 databases working", () => {
+  const db = new Database(":memory:");
+  db.exec(`CREATE TABLE cards(task_id TEXT,card_key TEXT); CREATE TABLE picks(decision_id TEXT,pick_id TEXT,option_id TEXT,"by" TEXT,surface TEXT); CREATE TABLE relay_picks(pick_id TEXT); INSERT INTO cards VALUES('task','CARD'),('other','OTHER'); INSERT INTO picks VALUES('card-task-g1','p1','a','mk','cli'),('card-other-g1','p2','a','mk','home'); INSERT INTO relay_picks VALUES('p1');`);
+  expect(homeAnswer(db, "CARD")).toEqual({ held: RELAY_ANSWER_HELD });
+  expect(homeAnswer(db, "OTHER")).toBe("a");
+  db.prepare("UPDATE picks SET option_id='b' WHERE pick_id='p1'").run();
+  expect(homeAnswer(db, "CARD")).toEqual({ held: RELAY_ANSWER_HELD });
+  db.prepare(`UPDATE picks SET "by"='vizier' WHERE pick_id='p1'`).run();
+  expect(homeAnswer(db, "CARD")).toBeNull();
+  db.close();
+
+  const legacy = new Database(":memory:");
+  legacy.exec(`CREATE TABLE cards(task_id TEXT,card_key TEXT); CREATE TABLE picks(decision_id TEXT,pick_id TEXT,option_id TEXT,"by" TEXT,surface TEXT); INSERT INTO cards VALUES('task','CARD'); INSERT INTO picks VALUES('card-task-g1','p1','a','mk','home');`);
+  expect(homeAnswer(legacy, "CARD")).toBe("a");
+  legacy.prepare("UPDATE picks SET surface='overlay',option_id='b'").run();
+  expect(homeAnswer(legacy, "CARD")).toBe("b");
+  legacy.prepare("UPDATE picks SET surface='cli'").run();
+  expect(homeAnswer(legacy, "CARD")).toBeNull();
+  legacy.close();
 });
 it("files with a title and the vizier caller", async () => {
   let bin = "", argv: string[] = [], options: Parameters<Exec>[2];
@@ -258,4 +279,222 @@ it.each(["off", "other host", "shadow"])("%s does not discover notification stor
   await start(controller.signal); expect(roots).not.toHaveBeenCalled(); expect(view().error ?? "").not.toContain("thread-storage");
   if (scenario === "other host") expect(view().error).toBe("Inactive on this host");
   db.close();
+});
+
+const H = 3600000;
+const BASE_NOW = 1_765_000_000_000;
+
+function seedProtectedCard(
+  db: Database.Database,
+  opts: {
+    taskId?: string;
+    cardKey?: string;
+    pick?: { pickId?: string; optionId: string; by?: string; surface: "home" | "overlay" | "cli"; relay?: boolean };
+  } = {},
+) {
+  const taskId = opts.taskId ?? "task-protected";
+  const cardKey = opts.cardKey ?? "CARD";
+  const decisionId = `card-${taskId}-g1`;
+  const revision = "rev-1";
+  const body = JSON.stringify({
+    schema: "home-ask/v2",
+    question: "Cut protected work?",
+    options: [
+      { id: "a", kind: "ruling-only", label: "A) Yes, cut protected work at this level" },
+      { id: "b", kind: "ruling-only", label: "B) No, hold at the lower level" },
+    ],
+    recommendation: "b",
+  });
+  db.prepare("INSERT INTO cards(task_id, card_key, state) VALUES (?, ?, ?)").run(taskId, cardKey, opts.pick ? "ruled" : "open");
+  db.prepare(
+    `INSERT INTO decisions(id, request_id, identity, revision, semantic_key, subject, kind, project, asker, thread, body_json, delegable, filed_at, updated_at, source, task_id, generation)
+     VALUES (?, ?, ?, ?, ?, ?, 'decide', 'Sylveste', 'thr_vizier', 'thr_vizier', ?, 0, '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z', 'card', ?, 1)`,
+  ).run(decisionId, `req-${decisionId}`, `ident-${decisionId}`, revision, `quota-governor-cut-protected-L2-${taskId}`, "Quota: cut protected work at level 2 (severe)?", body, taskId);
+  if (opts.pick) {
+    const pickId = opts.pick.pickId ?? `pick-${taskId}`;
+    const by = opts.pick.by ?? "mk";
+    db.prepare(
+      `INSERT INTO picks(decision_id, pick_id, option_id, revision, "by", surface, picked_at)
+       VALUES (?, ?, ?, ?, ?, ?, '2026-12-10T00:01:00Z')`,
+    ).run(decisionId, pickId, opts.pick.optionId, revision, by, opts.pick.surface);
+    if (opts.pick.relay) {
+      db.prepare(
+        `INSERT INTO relay_picks(pick_id, decision_id, card_key, signer_fingerprint, signer_identity, namespace, session_id, host, signed_at, verified_at, payload_sha256, payload_b64, signature_b64, trust_path, trust_sha256)
+         VALUES (?, ?, ?, 'SHA256:fixture-signer-fingerprint', 'mk-clavain', 'citadel-pick', 'fixture-session-id', 'fixture-client-host', '2026-12-10T00:00:30Z', '2026-12-10T00:01:00Z', ?, ?, ?, '/fixture/relay-allowed-signers', ?)`,
+      ).run(
+        pickId,
+        decisionId,
+        cardKey,
+        "a".repeat(64),
+        Buffer.from('{"v":1}').toString("base64"),
+        Buffer.from("fixture-signature").toString("base64"),
+        "b".repeat(64),
+      );
+    }
+  }
+}
+
+function localGovernorRig(utilization = 0.9) {
+  const db = new Database(":memory:");
+  db.pragma("foreign_keys = ON");
+  migrate(db);
+  const store = new GovernorStore(db);
+  let clock = BASE_NOW;
+  const io: GovernorIO = {
+    now: () => clock,
+    hostname: () => "governed",
+    config: async () => ({ ...DEFAULTS, bb_host: "governed", pace_mode: "cumulative" }),
+    mode: async () => "live",
+    timerActive: vi.fn(async () => false),
+    accounts: vi.fn(async () => [{ id: "a", provider: "claude", enabled: true, status: "ready", observedAt: clock, sevenDayUtilization: utilization, sevenDayResetAt: clock + 84 * H }]),
+    readJson: vi.fn(async () => null),
+    inferLevel: async () => 0,
+    answer: async key => homeAnswer(db, key),
+    fileCard: vi.fn(async () => "CARD-RENEWED"),
+    apply: vi.fn(async () => {}),
+    prepareNotify: vi.fn(async () => ({ skipped: [], send: async () => [] })),
+    writeThrottle: vi.fn(async () => {}),
+    publish: vi.fn(),
+  };
+  return {
+    db,
+    store,
+    io,
+    g: new Governor(store, io),
+    advance: (ms: number) => { clock += ms; },
+  };
+}
+
+it.each(["a", "b"] as const)("holds a pending relay-backed %s receipt on normal tick with a fixed non-sensitive diagnostic", async optionId => {
+  const { db, store, io, g, advance } = localGovernorRig();
+  try {
+    seedProtectedCard(db, { pick: { pickId: "pick-relay-pending", optionId, surface: "cli", relay: true } });
+    store.put("live", { level: 1, card: { key: "CARD", level: 2, renewals: 0 } });
+    await g.tick();
+    expect(g.view().state?.level).toBe(1);
+    expect(g.view().decision?.new_level).toBe(1);
+    expect(g.view().state?.throttle?.cuts_protected).toBe(false);
+    expect(g.view().error).toBeUndefined();
+    expect(g.view().decision?.held).toBe(`level 2 would cut protected work; ${RELAY_ANSWER_HELD} (card CARD)`);
+    for (const secret of ["fixture-signer-fingerprint", "fixture-session-id", "fixture-client-host", "/fixture/relay-allowed-signers", "pick-relay-pending"]) {
+      expect(g.view().decision?.held).not.toContain(secret);
+    }
+    expect(io.apply).not.toHaveBeenCalled();
+    expect(io.fileCard).not.toHaveBeenCalled();
+
+    advance(13 * H);
+    await g.tick();
+    expect(g.view().state?.level).toBe(1);
+    expect(g.view().state?.card?.renewals).toBe(0);
+    expect(io.apply).not.toHaveBeenCalled();
+    expect(io.fileCard).not.toHaveBeenCalled();
+  } finally {
+    db.close();
+  }
+});
+
+it("holds a relay-backed receipt ahead of cached decline/accept state and prevents renewal", async () => {
+  const { db, store, io, g, advance } = localGovernorRig();
+  try {
+    seedProtectedCard(db, { pick: { pickId: "pick-relay-cached", optionId: "b", surface: "cli", relay: true } });
+    const expiredDecline = Math.floor(BASE_NOW / 1000) - 13 * 3600;
+    store.put("live", { level: 1, card: { key: "CARD", level: 2, answered: "b", declined_at: expiredDecline, renewals: 0 } });
+    await g.tick();
+    expect(g.view().state?.level).toBe(1);
+    expect(g.view().decision?.new_level).toBe(1);
+    expect(g.view().decision?.held).toBe(`level 2 would cut protected work; ${RELAY_ANSWER_HELD} (card CARD)`);
+    expect(g.view().state?.card?.renewals).toBe(0);
+    expect(io.apply).not.toHaveBeenCalled();
+    expect(io.fileCard).not.toHaveBeenCalled();
+
+    advance(12 * H);
+    await g.tick();
+    expect(g.view().state?.level).toBe(1);
+    expect(g.view().state?.card?.renewals).toBe(0);
+    expect(io.fileCard).not.toHaveBeenCalled();
+
+    store.put("live", { level: 1, card: { key: "CARD", level: 2, answered: "a", renewals: 0 } });
+    await g.tick();
+    expect(g.view().state?.level).toBe(1);
+    expect(g.view().decision?.held).toBe(`level 2 would cut protected work; ${RELAY_ANSWER_HELD} (card CARD)`);
+    expect(io.apply).not.toHaveBeenCalled();
+    expect(io.fileCard).not.toHaveBeenCalled();
+  } finally {
+    db.close();
+  }
+});
+
+it.each(["home", "overlay"] as const)("applies genuine local %s accept and preserves decline/renewal behavior on normal tick", async surface => {
+  const accept = localGovernorRig();
+  try {
+    seedProtectedCard(accept.db, { pick: { optionId: "a", surface } });
+    accept.store.put("live", { level: 1, card: { key: "CARD", level: 2 } });
+    await accept.g.tick();
+    expect(accept.g.view().state?.level).toBe(2);
+    expect(accept.g.view().decision?.new_level).toBe(2);
+    expect(accept.g.view().decision?.held).toBeUndefined();
+    expect(accept.g.view().state?.card?.answered).toBe("a");
+    expect(accept.io.apply).toHaveBeenCalledWith(expect.anything(), 2, false);
+    expect(accept.io.fileCard).not.toHaveBeenCalled();
+  } finally {
+    accept.db.close();
+  }
+
+  const decline = localGovernorRig();
+  try {
+    seedProtectedCard(decline.db, { pick: { optionId: "b", surface } });
+    decline.store.put("live", { level: 1, card: { key: "CARD", level: 2 } });
+    await decline.g.tick();
+    expect(decline.g.view().state?.level).toBe(1);
+    expect(decline.g.view().decision?.new_level).toBe(1);
+    expect(decline.g.view().decision?.held).toBe("level 2 would cut protected work; mk declined (card CARD)");
+    expect(decline.io.apply).not.toHaveBeenCalled();
+    expect(decline.io.fileCard).not.toHaveBeenCalled();
+
+    decline.advance(12 * H);
+    await decline.g.tick();
+    expect(decline.g.view().state?.level).toBe(1);
+    expect(decline.io.fileCard).toHaveBeenCalledWith(expect.anything(), 2, expect.anything(), 1);
+    expect(decline.g.view().state?.card).toMatchObject({ key: "CARD-RENEWED", level: 2, renewals: 1 });
+  } finally {
+    decline.db.close();
+  }
+});
+
+it.each([
+  { label: "missing", pick: undefined },
+  { label: "plain CLI", pick: { optionId: "a", by: "mk", surface: "cli" as const, relay: false } },
+  { label: "delegated", pick: { optionId: "a", by: "vizier", surface: "home" as const } },
+  { label: "automatic", pick: { optionId: "a", by: "auto", surface: "home" as const } },
+])("treats $label picks as unanswered rather than held on normal tick", async ({ pick }) => {
+  const { db, store, io, g } = localGovernorRig();
+  try {
+    seedProtectedCard(db, { pick });
+    store.put("live", { level: 1, card: { key: "CARD", level: 2 } });
+    await g.tick();
+    expect(g.view().state?.level).toBe(1);
+    expect(g.view().decision?.held).toBe("level 2 would cut protected work; waiting on card CARD");
+    expect(g.view().decision?.held).not.toContain(RELAY_ANSWER_HELD);
+    expect(io.apply).not.toHaveBeenCalled();
+    expect(io.fileCard).not.toHaveBeenCalled();
+  } finally {
+    db.close();
+  }
+});
+
+it("preserves unrelated non-protected transitions and other cards when a relay receipt exists", async () => {
+  const { db, store, io, g } = localGovernorRig(0.6);
+  try {
+    seedProtectedCard(db, { taskId: "task-relay", cardKey: "RELAY-CARD", pick: { pickId: "pick-relay-other", optionId: "a", surface: "cli", relay: true } });
+    seedProtectedCard(db, { taskId: "task-home", cardKey: "CARD", pick: { pickId: "pick-home-own", optionId: "a", surface: "home" } });
+    store.put("live", { level: 0 });
+    await g.tick();
+    expect(g.view().state?.level).toBe(1);
+    expect(g.view().decision?.held).toBeUndefined();
+    expect(io.apply).toHaveBeenCalledWith(expect.anything(), 1, false);
+    expect(homeAnswer(db, "CARD")).toBe("a");
+    expect(homeAnswer(db, "RELAY-CARD")).toEqual({ held: RELAY_ANSWER_HELD });
+  } finally {
+    db.close();
+  }
 });

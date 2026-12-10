@@ -7,7 +7,7 @@ import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { z } from "zod";
-import { Governor, GovernorStore, readGovernorHistory, atomicJson, setHostLimit, type AtomicFS, type Mode, type View, type NoticePlan, type HistoryQuery } from "./governor.js";
+import { Governor, GovernorStore, readGovernorHistory, atomicJson, setHostLimit, RELAY_ANSWER_HELD, type AtomicFS, type CardAnswer, type Mode, type View, type NoticePlan, type HistoryQuery } from "./governor.js";
 import { DEFAULTS, editOperator, findVizier, recipients, type Account, type Config, type Thread } from "./governor-policy.js";
 import type { PluginsLike } from "./tasks.js";
 import { docRoots } from "./docread.js";
@@ -54,9 +54,16 @@ export async function timerActive(runFile: Exec): Promise<boolean> {
   }
   return false;
 }
-export function homeAnswer(db: Database.Database, key: string): "a" | "b" | null {
-  const row = db.prepare(`SELECT p.option_id FROM cards c JOIN picks p ON p.decision_id = 'card-' || c.task_id || '-g1' WHERE c.card_key = ? AND p."by" = 'mk' AND (p.surface IN ('home','overlay') OR EXISTS (SELECT 1 FROM relay_picks rp WHERE rp.pick_id = p.pick_id))`).get(key) as { option_id: string } | undefined;
-  return row?.option_id === "a" || row?.option_id === "b" ? row.option_id : null;
+export function homeAnswer(db: Database.Database, key: string): CardAnswer {
+  const hasRelay = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='relay_picks'").get();
+  const relayExpr = hasRelay ? "EXISTS (SELECT 1 FROM relay_picks rp WHERE rp.pick_id = p.pick_id)" : "0";
+  const row = db.prepare(
+    `SELECT p.option_id, p.surface, ${relayExpr} AS relay FROM cards c JOIN picks p ON p.decision_id = 'card-' || c.task_id || '-g1' WHERE c.card_key = ? AND p."by" = 'mk' AND (p.surface IN ('home','overlay') OR ${relayExpr})`,
+  ).get(key) as { option_id: string; surface: string; relay: number } | undefined;
+  if (!row) return null;
+  if (row.relay) return { held: RELAY_ANSWER_HELD };
+  if (row.surface !== "home" && row.surface !== "overlay") return null;
+  return row.option_id === "a" || row.option_id === "b" ? row.option_id : null;
 }
 export async function fileProtectedCard(cfg: Config, level: number, pace: number | null, renewal: number, vizier: string, runFile: Exec, disk: AtomicFS, env: NodeJS.ProcessEnv = process.env): Promise<string> {
   // loadConfig has already resolved setting > environment > file precedence.

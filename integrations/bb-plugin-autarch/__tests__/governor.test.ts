@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import Database from "better-sqlite3";
 import { DEFAULTS, choose, applyFloor, readFloor, measurePace, recipients, editOperator } from "../governor-policy.js";
-import { Governor, GovernorStore, setHostLimit, atomicJson, type GovernorIO } from "../governor.js";
+import { Governor, GovernorStore, RELAY_ANSWER_HELD, setHostLimit, atomicJson, type GovernorIO } from "../governor.js";
 import recorded from "./fixtures/governor-zero-pace.json";
 import type { PluginsLike } from "../tasks.js";
 
@@ -246,6 +246,58 @@ describe("governor service", () => {
     expect(g.view().state?.card?.declined_at).toBe(first); expect(io.fileCard).not.toHaveBeenCalled();
     io.now = () => now + 12 * H; io.accounts = async () => [{ ...account(.9), observedAt: now + 12 * H }];
     await g.tick(); expect(io.fileCard).toHaveBeenCalledWith(expect.anything(), 2, expect.anything(), 1); db.close();
+  });
+  it("handles a held answer before cached answers and renewals without cutting protected work", async () => {
+    const { g, io, store, db } = rig(); io.mode = async () => "live"; io.accounts = async () => [account(.9)];
+    store.put("live", { level: 1, card: { key: "CARD", level: 2 } });
+    io.answer = async () => ({ held: RELAY_ANSWER_HELD });
+    await g.tick();
+    expect(g.view().state?.level).toBe(1);
+    expect(g.view().decision?.new_level).toBe(1);
+    expect(g.view().decision?.held).toBe(`level 2 would cut protected work; ${RELAY_ANSWER_HELD} (card CARD)`);
+    expect(g.view().error).toBeUndefined();
+    expect(io.apply).not.toHaveBeenCalled();
+    expect(io.fileCard).not.toHaveBeenCalled();
+
+    // Even when a cached decline has passed the renewal window, a held answer blocks renewal.
+    const expired = now / 1000 - 13 * 3600;
+    store.put("live", { level: 1, card: { key: "CARD", level: 2, answered: "b", declined_at: expired, renewals: 0 } });
+    await g.tick();
+    expect(g.view().state?.level).toBe(1);
+    expect(g.view().state?.card?.renewals).toBe(0);
+    expect(g.view().decision?.held).toBe(`level 2 would cut protected work; ${RELAY_ANSWER_HELD} (card CARD)`);
+    expect(io.apply).not.toHaveBeenCalled();
+    expect(io.fileCard).not.toHaveBeenCalled();
+
+    // A previously cached accept also cannot bypass a held answer.
+    store.put("live", { level: 1, card: { key: "CARD", level: 2, answered: "a" } });
+    await g.tick();
+    expect(g.view().state?.level).toBe(1);
+    expect(g.view().decision?.held).toBe(`level 2 would cut protected work; ${RELAY_ANSWER_HELD} (card CARD)`);
+    expect(io.apply).not.toHaveBeenCalled();
+    expect(io.fileCard).not.toHaveBeenCalled();
+
+    // Missing answers stay distinct from held answers and keep waiting/renewal behavior.
+    store.put("live", { level: 1, card: { key: "CARD", level: 2 } });
+    io.answer = async () => null;
+    await g.tick();
+    expect(g.view().decision?.held).toBe("level 2 would cut protected work; waiting on card CARD");
+    store.put("live", { level: 1, card: { key: "CARD", level: 2, answered: "b", declined_at: expired, renewals: 0 } });
+    await g.tick();
+    expect(io.fileCard).toHaveBeenCalledWith(expect.anything(), 2, expect.anything(), 1);
+    db.close();
+  });
+  it("still applies non-protected tightening from level 0 while holding a protected level 2 receipt", async () => {
+    const { g, io, store, db } = rig(); io.mode = async () => "live"; io.accounts = async () => [account(.9)];
+    store.put("live", { level: 0, card: { key: "CARD", level: 2 } });
+    io.answer = async () => ({ held: RELAY_ANSWER_HELD });
+    await g.tick();
+    expect(g.view().state?.level).toBe(1);
+    expect(g.view().decision?.new_level).toBe(1);
+    expect(g.view().decision?.held).toBe(`level 2 would cut protected work; ${RELAY_ANSWER_HELD} (card CARD)`);
+    expect(io.apply).toHaveBeenCalledWith(expect.anything(), 1, false);
+    expect(io.fileCard).not.toHaveBeenCalled();
+    db.close();
   });
   it("pool failures preserve throttle age and don't write an apparently fresh decision", async () => {
     const { g, io, db } = rig(); io.mode = async () => "live"; io.accounts = async () => { throw Error("pool down"); };
