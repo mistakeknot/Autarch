@@ -60,10 +60,28 @@ weekly windows and never combine opposite sides of a reset. An active
 that floor; expiry restores normal hysteresis. Floors that cut protected work
 still require a card. Protected answers come from Home's `picks` table through
 the card's task id and generation one decision id. Only picks attributed to the
-human operator on the Home or overlay surface count; delegated, automatic and
-CLI picks cannot authorize protected-work cuts. Declines hold twelve hours,
-then renew the card. Card filing supplies a nonempty title and the vizier
-thread's caller identity.
+human operator on the local Home or overlay surface authorize protected-work
+quota changes; delegated, automatic and plain CLI picks remain excluded and read
+as unanswered. Declines hold twelve hours, then renew the card. Card filing
+supplies a nonempty title and the vizier thread's caller identity.
+
+Temporary hold on relay-backed picks: a pick attributed to `mk` that is backed
+by a `relay_picks` row does not authorize or decline a protected-work cut. The
+governor returns an explicit held result with a fixed, non-sensitive diagnostic
+(`relay-backed pick held pending local Home or overlay decision`) and handles
+that hold before any cached card answer or decline-renewal logic. While held,
+the governor keeps the protected-safe level and does not schedule a renewal,
+including when an earlier run cached an answer for that card. Missing answers
+and excluded CLI, delegated or automatic picks remain distinct from a held
+relay-backed pick; unrelated non-protected transitions and normal local Home or
+overlay accepts and declines continue unchanged.
+
+Establishing relay authority for protected quota changes is separate remaining
+work. A local `relay_picks` row stored in the shared plugin database does not by
+itself establish independent recording and filing provenance connecting the
+governor's card filing to an independently verified operator signature. Verifier,
+signer, provenance and future relay-admission changes are intentionally kept out
+of this governor-only temporary hold.
 
 Operator changes keep backups, use bounded `execFile` calls, restore the file
 and reactivate the old generation after an orchestration failure. Transition

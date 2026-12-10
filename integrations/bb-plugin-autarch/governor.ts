@@ -5,6 +5,11 @@ import type { PluginsLike } from "./tasks.js";
 import { applyFloor, choose, measurePace, readFloor, weekly, weeklyObserved, weeklyReset, num, type Account, type Config, type Floor, type Part, type Samples } from "./governor-policy.js";
 
 export type Mode = "off" | "shadow" | "live";
+export type CardAnswer = "a" | "b" | { held: string } | null;
+export const RELAY_ANSWER_HELD = "relay-backed pick held pending local Home or overlay decision";
+export function isHeldAnswer(ans: CardAnswer): ans is { held: string } {
+  return ans !== null && typeof ans === "object" && typeof ans.held === "string";
+}
 export type Card = { key?: string; level: number; answered?: string; declined_at?: number; filed_at?: number; renewals?: number };
 export type State = { level: number; good_streak?: number; pace?: number | null; since?: number; why?: string; updated_at?: number; pending?: boolean; card?: Card; throttle?: Throttle };
 export type Throttle = { level: number; name: string; allowed_max: number | null; cuts_protected: boolean; pace: number | null; updated_at: number; why: string };
@@ -23,7 +28,7 @@ export type NoticePlan = { skipped: string[]; send(): Promise<string[]> };
 export interface GovernorIO {
   now(): number; hostname(): string; config(): Promise<Config>; mode(): Promise<Mode>;
   timerActive(): Promise<boolean>; accounts(): Promise<Account[]>; readJson(path: string): Promise<unknown>;
-  inferLevel(cfg: Config): Promise<number>; answer(key: string): Promise<"a" | "b" | null>;
+  inferLevel(cfg: Config): Promise<number>; answer(key: string): Promise<CardAnswer>;
   fileCard(cfg: Config, level: number, pace: number | null, renewal: number): Promise<string>;
   apply(cfg: Config, level: number, force: boolean): Promise<void>;
   prepareNotify(cfg: Config, old: number, next: number, pace: number | null, why: string): Promise<NoticePlan>;
@@ -109,26 +114,34 @@ export class Governor {
       }
       if (next > cur && levels[next].cuts_protected && !levels[cur].cuts_protected) {
         let card: Card = st.card ?? { level: next };
-        let ans = card.key && card.level === next ? await io.answer(card.key) : null;
-        if (ans == null && card.answered === "b" && card.level === next) ans = "b";
-        if (ans === "b") {
-          const first = (card.answered === "b" ? card.declined_at : undefined) || Math.floor(now / 1000);
-          if (now / 1000 - first >= cfg.card_hold_declined_s) { card = { level: next, renewals: (card.renewals ?? 0) + 1 }; ans = null; }
-          else card = { ...card, declined_at: first };
+        let ans: CardAnswer = card.key && card.level === next ? await io.answer(card.key) : null;
+        let held: string | null = null;
+        if (isHeldAnswer(ans)) {
+          const reason = ans.held.trim() || RELAY_ANSWER_HELD;
+          held = `level ${next} would cut protected work; ${reason} (card ${card.key})`;
+        } else {
+          if (ans == null && card.answered === "b" && card.level === next) ans = "b";
+          if (ans === "b") {
+            const first = (card.answered === "b" ? card.declined_at : undefined) || Math.floor(now / 1000);
+            if (now / 1000 - first >= cfg.card_hold_declined_s) { card = { level: next, renewals: (card.renewals ?? 0) + 1 }; ans = null; }
+            else card = { ...card, declined_at: first };
+          }
+          if (ans === "a") ns.card = { ...card, answered: "a" };
+          else {
+            held = `level ${next} would cut protected work; `;
+            if (ans === "b") { ns.card = { ...card, answered: "b" }; held += `mk declined (card ${card.key})`; }
+            else if (card.key && card.level === next && !card.answered) held += `waiting on card ${card.key}`;
+            else if (mode === "live") {
+              try {
+                const rn = card.level === next ? card.renewals ?? 0 : 0;
+                const key = await io.fileCard(cfg, next, pace, rn);
+                ns.card = { key, level: next, filed_at: Math.floor(now / 1000), renewals: rn };
+                held += `filed card ${key}`;
+              } catch (e) { held += `card not filed (${String(e)})`; }
+            } else held += "would file a card";
+          }
         }
-        if (ans === "a") ns.card = { ...card, answered: "a" };
-        else {
-          let held = `level ${next} would cut protected work; `;
-          if (ans === "b") { ns.card = { ...card, answered: "b" }; held += `mk declined (card ${card.key})`; }
-          else if (card.key && card.level === next && !card.answered) held += `waiting on card ${card.key}`;
-          else if (mode === "live") {
-            try {
-              const rn = card.level === next ? card.renewals ?? 0 : 0;
-              const key = await io.fileCard(cfg, next, pace, rn);
-              ns.card = { key, level: next, filed_at: Math.floor(now / 1000), renewals: rn };
-              held += `filed card ${key}`;
-            } catch (e) { held += `card not filed (${String(e)})`; }
-          } else held += "would file a card";
+        if (held !== null) {
           next = Math.max(cur, ...levels.filter(l => l.level > cur && !l.cuts_protected && l.enter != null && pace != null && pace >= l.enter).map(l => l.level));
           dec.held = held;
         }
