@@ -50,6 +50,7 @@ import { capturePick, claimPickRelay, fallbackPickAction, pickFenceToken, pickRe
   type PickFallbackDelivery, type PickFallbackOutbox, type RelayPreparation, type SendGuardResult } from "./pickcapture.js";
 import { pickFactSheet, readbackCommand, type PickFacts } from "./pickfacts.js";
 import { readPickAction, type PickActionQuery } from "./pickreadback.js";
+import type { PickActionUnavailableReason } from "./pickquery.js";
 import type { OnPick } from "./onpick.js";
 import type { HeadReader } from "./pickhead.js";
 import type { ThreadRow } from "./delegation.js";
@@ -1041,10 +1042,10 @@ export class Service {
     return this.db.prepare("SELECT * FROM pick_actions WHERE pick_id = ?").get(pickId) as PickActionRow | undefined;
   }
 
-  readPickAction(query: PickActionQuery) {
+  readPickAction(query: PickActionQuery, onUnavailableReason?: (reason: PickActionUnavailableReason) => void) {
     return readPickAction({ store: this.store, now: () => this.now(), ledger: id => this.ledgerState(id),
       imageCount: op => this.deps.images?.expectedCount(op) ?? 0,
-      mode: productionPickMode(this.deps.pickHandlerMode) }, query);
+      mode: productionPickMode(this.deps.pickHandlerMode) }, query, onUnavailableReason);
   }
 
   pickActionSummaries(): import("./pickquery.js").PickActionSummary[] {
@@ -1061,9 +1062,11 @@ export class Service {
             WHERE CASE WHEN o.type = 'object' THEN json_type(o.value, '$.on_pick') = 'object' ELSE 0 END))
         ORDER BY p.picked_at DESC, p.pick_id DESC LIMIT 20`).all() as { id: string; generation: number; pick_id: string; total: number }[];
       return rows.map(row => {
-        const v = this.readPickAction({ pick_id: row.pick_id });
+        let unavailableReason: PickActionUnavailableReason | undefined;
+        const v = this.readPickAction({ pick_id: row.pick_id }, reason => { unavailableReason = reason; });
         return { decision_id: row.id, generation: row.generation, earlier_count: Math.max(0, row.total - rows.length),
           status: v.kind === "action" ? v.handler_status : "data unavailable",
+          ...(unavailableReason ? { unavailable_reason: unavailableReason } : {}),
           observation_only: v.kind === "action" && v.observation_only,
           ordinary_continuation: v.kind === "action" && v.ordinary_continuation,
           target: v.kind === "action" && v.facts.target ? `${v.facts.target.title} / ${v.facts.target.project_name}` : null,
