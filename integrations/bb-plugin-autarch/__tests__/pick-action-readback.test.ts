@@ -226,7 +226,7 @@ it("actual registered server RPC and CLI read the Store without writes, sends, c
     const result = await cli!.run(["pick-action", "--pick", "original-pick", "--json"], {});
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout!)).toEqual(view);
-    expect(await home.handlers.listAsks(null)).toMatchObject({ pick_actions: [{ decision_id: "original", generation: 1, observation_only: true, status: "manual handling required" }] });
+    expect(await home.handlers.listAsks(null)).toMatchObject({ pick_actions: [{ decision_id: "original", generation: 1, observation_only: true, status: "manual handling required", target: "Frozen target / Project" }] });
     expect(db.prepare("SELECT total_changes() AS n").get()).toEqual(before);
     expect(sdk.sent).toEqual([]);
     expect(reconcile).not.toHaveBeenCalled();

@@ -1066,7 +1066,7 @@ export class Service {
           status: v.kind === "action" ? v.handler_status : "data unavailable",
           observation_only: v.kind === "action" && v.observation_only,
           ordinary_continuation: v.kind === "action" && v.ordinary_continuation,
-          target: v.kind === "action" && v.facts.target ? `${v.facts.target.title} / ${v.facts.target.project_name} (${v.facts.target.thread_id})` : null,
+          target: v.kind === "action" && v.facts.target ? `${v.facts.target.title} / ${v.facts.target.project_name}` : null,
           deadline: v.kind === "action" ? v.facts.deadline.at : null,
           deadline_outcome: v.kind === "action" ? v.facts.deadline.outcome : "unknown",
           first_failure: v.kind === "action" && v.ruling_first_failure.observed,

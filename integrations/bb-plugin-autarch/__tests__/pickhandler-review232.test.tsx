@@ -129,11 +129,13 @@ it("fresh head and edited owner comment outrank initial observations after reope
  expect(view.facts.checks?.["subject-head"].result).toBe("fail");
 });
 
-it("decision queue precedes bounded history, with truthful earlier count and empty controls",()=>{
- const history=Array.from({length:30},(_,i)=>({decision_id:`past-${i}`,generation:1,status:"already relayed",observation_only:false,ordinary_continuation:false,target:"Target / Project",deadline:null,deadline_outcome:"met",first_failure:false,readback:"read original pick"}));
+it("decision queue precedes bounded history, with empty controls and no inferred earlier count",()=>{
+ const history=Array.from({length:30},(_,i)=>({decision_id:`past-${i}`,generation:1,earlier_count:5,status:"already relayed",observation_only:false,ordinary_continuation:false,target:"Target / Project",deadline:null,deadline_outcome:"met",first_failure:false,readback:"read original pick"}));
  const data:AsksData={owed:[{id:"active",project:"Project",thread:"asker",subject:"Active decision",asker:"agent",filed_at:"2026-01-01T00:00:00Z",revision:"one",ask:{question:"Active decision",options:[{id:"a",label:"Choose",kind:"ruling-only"},{id:"b",label:"Wait",kind:"ruling-only"}]}}],runbook:[],lane:[],asks:[],undeliverable:[],failures:[],uncertain:[],machineOwners:{},delegation:{settings:{},suspended:false},pick_actions:history};
  const render=(part?:"later"|"decide",emptyText?:string)=>renderToStaticMarkup(<AsksPanel data={data} onPick={()=>{}} onOpen={()=>{}} part={part} emptyText={emptyText}/>);
- const html=render(); expect(html.indexOf('data-section="decide"')).toBeLessThan(html.indexOf('data-pick-action=')); expect(html).toContain("10 earlier picks.");
+ const html=render(); expect(html.indexOf('data-section="decide"')).toBeLessThan(html.indexOf('data-pick-action='));
+ expect(html.match(/data-pick-action=/g)).toHaveLength(20);
+ expect(html).not.toContain("earlier picks");
  expect(html).not.toContain("Nothing needs you.");
  expect(render("later")).toContain("Nothing is set aside."); expect(render("later")).not.toContain("data-pick-action");
  data.owed=[]; expect(render("decide","No decisions in this project.")).toContain("No decisions in this project.");

@@ -51,6 +51,51 @@ it("phone app routes Now to the inbox, other sections to panels, and More back t
  await click('[data-home-overflow] button:last-of-type');expect(host.querySelector("[data-mobile-inbox]")).toBeNull();
  await click('[data-queue-tab="decide"]');expect(host.querySelector("[data-mobile-inbox]")).not.toBeNull();
 });
+
+function historyRow(decision_id: string, status: string, target: string | null = null) {
+ return {decision_id,generation:4,status,target,observation_only:false,ordinary_continuation:false,
+  deadline:null,deadline_outcome:"unknown",first_failure:false,readback:`bb home pick-action --decision ${decision_id} --generation 4`};
+}
+
+it("Needs you now Full view keeps real pick outcomes alongside the live queue",async()=>{
+ data.pick_actions=[
+  historyRow("unavailable-one","data unavailable"),
+  historyRow("delivered","already relayed","Palette / contrast (mobile) / Design / UI"),
+  historyRow("unavailable-two","data unavailable"),
+  historyRow("uncertain","delivery uncertain","Refresh charts / Dashboard"),
+  historyRow("pending","pending","Review labels / Design"),
+  historyRow("manual","manual handling required","Check exports / Dashboard"),
+ ];
+ await mount();
+ await click('[data-queue-tab="decide"]');
+ await click("[data-inbox-desktop]");
+ const queue=host.querySelector('[data-queue-section="asks"]')!;
+ expect(queue.querySelector('[data-queue-id="sample"]')).not.toBeNull();
+ const history=queue.querySelector('[data-section="pick-history"]')!;
+ expect(Array.from(history.querySelectorAll("[data-pick-action]"),row=>row.getAttribute("data-pick-action")))
+  .toEqual(["delivered","uncertain","pending","manual"]);
+ expect(history.textContent).toContain("Palette / contrast (mobile) / Design / UI");
+ expect(history.textContent).toContain("Delivery confirmed");
+ expect(history.textContent).toContain("Delivery uncertain");
+ expect(history.textContent).toContain("Delivery pending");
+ expect(history.textContent).toContain("Manual handling required");
+ expect(history.textContent).not.toMatch(/bb home pick-action|generation|evaluation deadline/i);
+ await click('[data-queue-tab="later"]');
+ expect(host.querySelector('[data-queue-section="later"]')?.textContent).toBe("Nothing is set aside.");
+ expect(host.querySelector('[data-section="pick-history"]')).toBeNull();
+});
+
+it("Needs you now shows only one empty-filter message with two unavailable picks",async()=>{
+ phoneWidth=false;
+ data.pick_actions=[historyRow("unavailable-one","data unavailable"),historyRow("unavailable-two","data unavailable")];
+ localStorage.setItem("home.projectFilter",JSON.stringify({excluded:["Example"]}));
+ await mount();
+ await click('[data-queue-tab="decide"]');
+ const queue=host.querySelector('[data-queue-section="asks"]')!;
+ expect(queue.textContent).toBe("Everything here is hidden by the project filter.");
+ expect(queue.querySelector('[data-section="pick-history"]')).toBeNull();
+});
+
 it.each(["subtab","More","Full view"])("phone app preserves five seconds and Undo across %s navigation",async(destination)=>{
  await mount();await click("[data-inbox-row]");await click("[data-bar-main]");
  expect(sent()).toHaveLength(0);
