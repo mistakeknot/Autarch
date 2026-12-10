@@ -382,6 +382,24 @@ describe("where the result shows", () => {
     expect(html).toContain("Everything here is hidden by the project filter.");
     expect(html).not.toContain("Nothing needs you.");
   });
+  it("Needs you now shows the filtered empty state when two recorded picks lack delivery capture", () => {
+    const unfiltered: AsksData = {
+      ...data([owed("hidden-decision", "Autarch")]),
+      pick_actions: ["first-pick", "second-pick"].map((id) => ({
+        decision_id: id, generation: 1, status: "data unavailable",
+        observation_only: false, ordinary_continuation: false, target: null, deadline: null,
+        deadline_outcome: "unknown", first_failure: false, readback: `bb home pick-action --pick ${id} --json`,
+      })),
+    };
+    const filtered = filterAsks(unfiltered, new Set(["Autarch"]));
+    const html = renderToStaticMarkup(<AsksPanel data={filtered} part="decide" hideHeld emptyText="Everything here is hidden by the project filter." onPick={noop as never} onOpen={noop} />);
+    expect(html).toContain("Everything here is hidden by the project filter.");
+    expect(html).not.toContain("Nothing needs you.");
+    expect(html).not.toContain('data-section="decide"');
+    expect(html).not.toContain('data-section="pick-history"');
+    expect(html).not.toContain("data unavailable");
+    expect(html).not.toContain("bb home pick-action");
+  });
   it("the asks panel keeps its own words without one", () => {
     expect(renderToStaticMarkup(<AsksPanel data={data([])} part="decide" onPick={noop as never} onOpen={noop} />)).toContain("Nothing needs you.");
     expect(renderToStaticMarkup(<AsksPanel data={data([])} part="later" onPick={noop as never} onOpen={noop} />)).toContain("Nothing is set aside.");
