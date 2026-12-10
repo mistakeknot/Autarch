@@ -155,10 +155,19 @@ function pickDeliveryLabel(status: string): string {
   }
 }
 
+function pickHistoryConflictLabel(reason?: import("../pickquery.js").PickActionUnavailableReason) {
+  switch (reason) {
+    case "identity-conflict": return "Saved records disagree about which decision this pick belongs to.";
+    case "declaration-conflict": return "The saved pick details disagree with the original choice.";
+    case "relay-evidence-conflict": return "Saved delivery records disagree for this pick.";
+    default: return null;
+  }
+}
+
 export function PickActionStatus({ status: s }: { status: import("../pickquery.js").PickActionSummary }) {
   return <div data-pick-action={s.decision_id} className="rounded border border-border p-3 text-sm [overflow-wrap:anywhere]">
     {s.target ? <p className="font-medium">{s.target}</p> : null}
-    <p>{pickDeliveryLabel(s.status)}</p>
+    <p>{pickHistoryConflictLabel(s.unavailable_reason) ?? pickDeliveryLabel(s.status)}</p>
     {s.observation_only ? <p>Citadel only observed this pick.</p> : null}
     {s.ordinary_continuation ? <p>The requesting thread can continue with your decision.</p> : null}
     {s.first_failure ? <p>The first attempt to save the ruling failed.</p> : null}
@@ -629,7 +638,8 @@ export function AsksPanel({ part, data, onPick, onOpen, onRevoke, onDismiss, onN
   const onlyLater = part === "later";
   const view = onlyLater ? [] : buildAsksView(live);
   const approvals = onlyLater ? [] : data.approvals ?? [];
-  const history = onlyLater ? [] : (data.pick_actions ?? []).filter((s) => s.status !== "data unavailable").slice(0, 20);
+  const history = onlyLater ? [] : (data.pick_actions ?? [])
+    .filter((s) => s.status !== "data unavailable" || pickHistoryConflictLabel(s.unavailable_reason) !== null).slice(0, 20);
   const empty = view.length === 0 && approvals.length === 0 && held.length === 0 && (part === "decide" || later.length === 0);
   if (onlyLater && later.length === 0) return <p className="p-4 text-sm text-muted-foreground">{emptyText ?? "Nothing is set aside."}</p>;
   if (empty && history.length === 0) return <p className="p-4 text-sm text-muted-foreground">{emptyText ?? "Nothing needs you."}</p>;

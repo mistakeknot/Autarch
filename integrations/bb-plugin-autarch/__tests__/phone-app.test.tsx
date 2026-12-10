@@ -87,13 +87,34 @@ it("Needs you now Full view keeps real pick outcomes alongside the live queue",a
 
 it("Needs you now shows only one empty-filter message with two unavailable picks",async()=>{
  phoneWidth=false;
- data.pick_actions=[historyRow("unavailable-one","data unavailable"),historyRow("unavailable-two","data unavailable")];
+ data.pick_actions=[
+  {...historyRow("missing-capture","data unavailable"),unavailable_reason:"capture-absent"},
+  historyRow("legacy-unavailable","data unavailable"),
+ ];
  localStorage.setItem("home.projectFilter",JSON.stringify({excluded:["Example"]}));
  await mount();
  await click('[data-queue-tab="decide"]');
  const queue=host.querySelector('[data-queue-section="asks"]')!;
  expect(queue.textContent).toBe("Everything here is hidden by the project filter.");
  expect(queue.querySelector('[data-section="pick-history"]')).toBeNull();
+});
+
+it("Needs you now Full view explains history conflicts and keeps missing capture quiet",async()=>{
+ data.pick_actions=[
+  {...historyRow("identity","data unavailable"),unavailable_reason:"identity-conflict"},
+  {...historyRow("missing-capture","data unavailable"),unavailable_reason:"capture-absent"},
+  {...historyRow("declaration","data unavailable"),unavailable_reason:"declaration-conflict"},
+  {...historyRow("relay","data unavailable"),unavailable_reason:"relay-evidence-conflict"},
+ ];
+ await mount();
+ await click('[data-queue-tab="decide"]');
+ await click("[data-inbox-desktop]");
+ const history=host.querySelector('[data-queue-section="asks"] [data-section="pick-history"]');
+ expect(history?.querySelector('[data-pick-action="identity"]')?.textContent).toBe("Saved records disagree about which decision this pick belongs to.");
+ expect(history?.querySelector('[data-pick-action="declaration"]')?.textContent).toBe("The saved pick details disagree with the original choice.");
+ expect(history?.querySelector('[data-pick-action="relay"]')?.textContent).toBe("Saved delivery records disagree for this pick.");
+ expect(history?.querySelector('[data-pick-action="missing-capture"]')).toBeNull();
+ expect(history?.textContent).not.toMatch(/bb home pick-action|generation|data unavailable|immutable|relay operation/i);
 });
 
 it.each(["subtab","More","Full view"])("phone app preserves five seconds and Undo across %s navigation",async(destination)=>{

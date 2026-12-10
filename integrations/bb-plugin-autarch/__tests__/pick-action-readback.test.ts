@@ -65,7 +65,36 @@ it("requires positive immutable evidence for no-action; missing generation is un
 
 it("missing participating capture is unavailable but ordinary wake proves manual continuation", () => {
   const { svc } = fixture(true, false);
-  expect(svc.readPickAction({ decision_id: "original", generation: 1 })).toMatchObject({ kind: "unavailable", ordinary_continuation: true });
+  expect(svc.readPickAction({ decision_id: "original", generation: 1 })).toEqual({
+    ok: false, kind: "unavailable", status: 503, ordinary_continuation: true,
+    error: "participating capture unavailable; collection is not a successful shadow sample",
+  });
+  expect(svc.pickActionSummaries()).toMatchObject([{ status: "data unavailable", unavailable_reason: "capture-absent" }]);
+});
+
+it.each([
+  ["identity-conflict", "immutable identity conflict", "UPDATE pick_actions SET card_fp = 'different-card'"],
+  ["declaration-conflict", "immutable declaration/text conflict", "UPDATE pick_actions SET relay_sha256 = 'different-hash'"],
+] as const)("classifies %s in history while preserving ordinary readback", (reason, error, corruptSnapshot) => {
+  const { svc, db } = fixture();
+  db.exec("DROP TRIGGER pick_actions_snapshot");
+  db.prepare(corruptSnapshot).run();
+  expect(svc.readPickAction({ pick_id: "original-pick" })).toEqual({
+    ok: false, kind: "unavailable", status: 503, error, ordinary_continuation: true,
+  });
+  expect(svc.pickActionSummaries()).toMatchObject([{ status: "data unavailable", unavailable_reason: reason }]);
+});
+
+it.each([true, false])("classifies conflicting relay evidence with capture %s without releasing ordinary routing", capture => {
+  const { svc, db } = fixture(true, capture);
+  const op = capture ? (db.prepare("SELECT relay_op FROM pick_actions").get() as { relay_op: string }).relay_op : "relay:original-pick";
+  db.prepare(`INSERT INTO obligations(id, decision_id, kind, op, recipient, next_try_at, updated_at, allow_reroute, allow_batch, require_message_id)
+    VALUES ('relay', 'original', 'pick-relay', ?, 'thr_other', '9999-12-31T23:59:59.999Z', '2026-01-01', 0, 0, 1)`).run(op);
+  expect(svc.readPickAction({ pick_id: "original-pick" })).toEqual({
+    ok: false, kind: "unavailable", status: 503, ordinary_continuation: false,
+    error: capture ? "relay operation conflict" : "protected routing without captured action",
+  });
+  expect(svc.pickActionSummaries()).toMatchObject([{ status: "data unavailable", unavailable_reason: "relay-evidence-conflict" }]);
 });
 
 it.each(["pending", "queued", "uncertain", "delivered"] as const)("malformed immutable ask cannot release %s live routing to a legacy ordinary wake", state => {
@@ -197,6 +226,9 @@ it("malformed evaluation and SQL failure are explicit unavailable, never empty a
   const { svc, db } = fixture();
   db.prepare("UPDATE pick_actions SET evaluation_json = '{}' WHERE pick_id = 'original-pick'").run();
   expect(svc.readPickAction({ decision_id: "original", generation: 1 })).toMatchObject({ kind: "unavailable", ordinary_continuation: true });
+  const summaries = svc.pickActionSummaries();
+  expect(summaries).toMatchObject([{ status: "data unavailable", ordinary_continuation: false }]);
+  expect(summaries[0]).not.toHaveProperty("unavailable_reason");
   db.close(); databases.pop();
   expect(svc.readPickAction({ pick_id: "original-pick" })).toMatchObject({ kind: "unavailable", ordinary_continuation: false });
 });

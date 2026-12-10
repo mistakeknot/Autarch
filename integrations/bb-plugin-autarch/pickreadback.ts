@@ -8,7 +8,7 @@ import { isOwnWordsForm } from "./ownwords.js";
 import { hasAcceptedPickEvidence, LIVE_DELIVERY_AVAILABLE, PICK_POLICY_VERSION, type PickEvaluation } from "./pickhandler.js";
 import { pickFactSheet, pickFactsJson, type PickDelivery, type PickFacts } from "./pickfacts.js";
 import type { Store, PickActionRow, PickHandlerControlRow } from "./store.js";
-import { PickActionQuerySchema, type PickActionQuery } from "./pickquery.js";
+import { PickActionQuerySchema, type PickActionQuery, type PickActionUnavailableReason } from "./pickquery.js";
 export type { PickActionQuery } from "./pickquery.js";
 const object = z.record(z.string(), z.unknown());
 const jsonObject = (raw: string) => object.parse(JSON.parse(raw));
@@ -37,15 +37,23 @@ export interface PickReadSources {
   mode: "off" | "shadow";
 }
 export type PickActionView = ReturnType<typeof readPickAction>;
-export function readPickAction(sources: PickReadSources, input: PickActionQuery) {
+export function readPickAction(sources: PickReadSources, input: PickActionQuery, onUnavailableReason?: (reason: PickActionUnavailableReason) => void) {
   const query = PickActionQuerySchema.safeParse(input);
   if (!query.success) return { ok: false as const, kind: "invalid-query" as const, status: 400, error: "use original pick_id OR decision_id with exact positive generation", ordinary_continuation: false };
   let ordinary = false;
-  try { return sources.store.db.transaction(() => readSnapshot(sources, query.data, value => { ordinary = value; })).deferred(); }
-  catch (error) { return unavailable(`stored action evidence could not be read: ${error instanceof Error ? error.message : "unknown error"}`, ordinary); }
+  let view: ReturnType<typeof readSnapshot>;
+  try { view = sources.store.db.transaction(() => readSnapshot(sources, query.data, value => { ordinary = value; })).deferred(); }
+  catch (error) { view = unavailable(`stored action evidence could not be read: ${error instanceof Error ? error.message : "unknown error"}`, ordinary); }
+  if (view.kind === "unavailable") {
+    // History needs the classification while CLI and RPC retain their readback payloads.
+    const { unavailableReason, ...readback } = view;
+    if (unavailableReason) onUnavailableReason?.(unavailableReason);
+    return readback;
+  }
+  return view;
 }
-function unavailable(error: string, ordinary_continuation = false) {
-  return { ok: false as const, kind: "unavailable" as const, status: 503, error, ordinary_continuation };
+function unavailable(error: string, ordinary_continuation = false, unavailableReason?: PickActionUnavailableReason) {
+  return { ok: false as const, kind: "unavailable" as const, status: 503, error, ordinary_continuation, unavailableReason };
 }
 function readSnapshot(s: PickReadSources, query: PickActionQuery, routing: (ordinary: boolean) => void) {
   const { store } = s;
@@ -63,26 +71,26 @@ function readSnapshot(s: PickReadSources, query: PickActionQuery, routing: (ordi
     && !protectedWork && action?.capture_mode !== "live";
   // Use the same conservative proof for explicit failures and thrown read/parse failures.
   routing(ordinary);
-  const failed = (error: string) => unavailable(error, ordinary);
+  const failed = (error: string, reason?: PickActionUnavailableReason) => unavailable(error, ordinary, reason);
   const ask = typeof d.body_json === "string" ? readAsk(d.body_json, {}, d.source) : null;
   if (!ask) return failed("immutable ask unavailable");
   if (!action) {
-    if (protectedWork) return failed("protected routing without captured action");
+    if (protectedWork) return failed("protected routing without captured action", "relay-evidence-conflict");
     if (!ask.options?.some(o => o.on_pick)) return { ok: true as const, kind: "no-action" as const, ordinary_continuation: true, pick_id: pick.pick_id, decision_id: pick.decision_id, generation: d.generation ?? null };
-    return failed("participating capture unavailable; collection is not a successful shadow sample");
+    return failed("participating capture unavailable; collection is not a successful shadow sample", "capture-absent");
   }
-  if (action.generation !== d.generation || action.revision !== pick.revision || action.card_fp !== d.card_fp) return failed("immutable identity conflict");
+  if (action.generation !== d.generation || action.revision !== pick.revision || action.card_fp !== d.card_fp) return failed("immutable identity conflict", "identity-conflict");
   const events = (db.prepare("SELECT seq, at, type, detail_json FROM events WHERE decision_id = ? ORDER BY seq").all(pick.decision_id) as { seq: number; at: string; type: string; detail_json: string }[])
     .map(e => ({ ...e, detail: jsonObject(e.detail_json) }));
   const selected = ask.options?.find(o => o.id === pick.option_id);
   const declaration = selected?.on_pick ?? null;
   if (action.declaration_json !== (declaration ? canonicalOnPick(declaration) : null)
     || (action.declaration_json !== null && sha(action.declaration_json) !== action.declaration_sha256)
-    || (action.relay_text !== null && sha(action.relay_text) !== action.relay_sha256)) return failed("immutable declaration/text conflict");
+    || (action.relay_text !== null && sha(action.relay_text) !== action.relay_sha256)) return failed("immutable declaration/text conflict", "declaration-conflict");
   let evaluation: PickEvaluation | null = null;
   if (action.evaluation_json !== null) {
     evaluation = evaluationSchema.parse(JSON.parse(action.evaluation_json));
-    if (evaluation.pick_id !== pick.pick_id || evaluation.decision_id !== pick.decision_id) return failed("evaluation identity conflict");
+    if (evaluation.pick_id !== pick.pick_id || evaluation.decision_id !== pick.decision_id) return failed("evaluation identity conflict", "identity-conflict");
   }
   const initialEvaluation = evaluation;
   let fallbackReason: string | null = null;
@@ -119,7 +127,7 @@ function readSnapshot(s: PickReadSources, query: PickActionQuery, routing: (ordi
   const attempts = relay.flatMap(r => r.attempts);
   const accepted = relay.flatMap(r => r.attempts.filter(a => hasAcceptedPickEvidence(store, r.row, a)))[0];
   let delivery: PickDelivery = "unknown";
-  if (relay.length > 1 || relay.some(r => r.row.kind !== "pick-relay" || r.row.recipient !== action.target_thread)) return failed("relay operation conflict");
+  if (relay.length > 1 || relay.some(r => r.row.kind !== "pick-relay" || r.row.recipient !== action.target_thread)) return failed("relay operation conflict", "relay-evidence-conflict");
   if (accepted) delivery = "confirmed";
   else if (attempts.some(a => a.state === "uncertain" || a.state === "delivered") || relay.some(r => r.row.state === "uncertain" || r.row.state === "done" || r.row.attempt !== r.attempts.length)) delivery = "uncertain";
   else if (attempts.some(a => a.state === "queued") || relay.some(r => r.row.state === "queued")) delivery = "queued";
