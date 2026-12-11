@@ -85,6 +85,15 @@ export class Queue {
     }
   }
 
+  /** Reconcile only tracked tasks known to reference the archived thread; unrelated archives do no RPC work. */
+  async onThreadArchived(threadId: string): Promise<void> {
+    try {
+      await this.deps.writer?.onThreadArchived(threadId);
+    } catch {
+      /* reconciliation records its own failures */
+    }
+  }
+
   /** One poll. Returns whether anything changed. Never throws. */
   async pollOnce(): Promise<{ changed: boolean; ok: boolean }> {
     if (this.running) return { changed: false, ok: this.health === "ok" };

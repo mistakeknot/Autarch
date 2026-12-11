@@ -28,14 +28,19 @@ export function receiptLogPath(): string | undefined {
 
 /** Only the dedicated, plain confirmation shape can close without a pick. */
 export function scriptConfirmation(card: Card): ScriptRef | null {
-  if (card.move?.kind !== "script" || !card.move.confirm_receipt || card.pull || card.root_run ||
-      card.secret || card.cujgel || card.ask.questions || card.ask.auto_close || card.ask.pr_target ||
-      card.ask.keep_open || card.subject_key || card.signals) return null;
+  if (card.move?.kind !== "script" || !card.move.confirm_receipt ||
+      card.move.script.args.length > 0 || card.move.script.recover !== null || card.move.script.path.length > 501 ||
+      card.pull || card.root_run || card.secret || card.cujgel ||
+      card.ask.questions || card.ask.auto_close || card.ask.pr_target ||
+      card.subject_key || card.signals) return null;
+  if (Object.hasOwn(card.ask, "keep_open") && typeof card.ask.keep_open !== "boolean") return null;
   const options = card.ask.options as Record<string, unknown>[] | undefined;
   if (options?.length !== 2) return null;
   for (const [id, label] of [["done", "Done"], ["not-now", "Not now"]] as const) {
     const choice = options.find(o => o.id === id);
-    if (!choice || choice.kind !== "ruling-only" || choice.label !== label || Object.keys(choice).length !== 3) return null;
+    if (!choice || choice.kind !== "ruling-only" || choice.label !== label) return null;
+    const extra = Object.keys(choice).filter(k => k !== "id" && k !== "label" && k !== "kind");
+    if (extra.length > 1 || (extra.length === 1 && (extra[0] !== "keep_open" || typeof choice.keep_open !== "boolean"))) return null;
   }
   return card.move.script;
 }

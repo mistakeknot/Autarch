@@ -352,7 +352,7 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
   bb.events.on("message.cancelled", ({ entry }) => guard("message.cancelled", () => isReminderEntry(entry) ? undefined : parts?.loop.onQueueEvent({ type: "cancelled", id: entry.id })));
   bb.events.on("thread.archived", ({ thread }) => guard("thread.archived", () => {
     parts?.loop.onThreadGone(thread.id);
-    return queueRef?.drainWriter();
+    return queueRef?.onThreadArchived(thread.id);
   }));
   bb.events.on("thread.deleted", ({ thread }) => guard("thread.deleted", () => parts?.loop.onThreadGone(thread.id)));
   bb.events.on("turn.failed", (e) => guard("turn.failed", () => parts?.catchup.recordTurnFailed(e.threadId, e.requestId)));
