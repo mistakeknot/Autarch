@@ -3,7 +3,7 @@ package homeask
 import "errors"
 
 func exactCardOptionKeys(option map[string]any) error {
-	return acExactKeys(option, []string{"id", "label", "kind", "reversible", "instruction", "approval", "on_pick", "expected_outcome"}, "option")
+	return acExactKeys(option, []string{"id", "label", "kind", "reversible", "keep_open", "instruction", "approval", "on_pick", "expected_outcome"}, "option")
 }
 
 // The CLI's v2 map route must not preserve case-folded nested keys that the

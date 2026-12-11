@@ -76,6 +76,15 @@ export class Queue {
     this.lastError = e instanceof Error ? e.message : String(e);
   }
 
+  /** Drain pending card write-backs and tracked-task status reconciliation outside a full poll. */
+  async drainWriter(): Promise<void> {
+    try {
+      await this.deps.writer?.drain();
+    } catch {
+      /* drain records its own failures */
+    }
+  }
+
   /** One poll. Returns whether anything changed. Never throws. */
   async pollOnce(): Promise<{ changed: boolean; ok: boolean }> {
     if (this.running) return { changed: false, ok: this.health === "ok" };

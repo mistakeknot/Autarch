@@ -233,7 +233,7 @@ func needsMkFileCmd() *cobra.Command {
 	var vizierOwned, checkOnly bool
 	var atFlag string
 	var cardType string
-	var ui, urgent, nonBlocking bool
+	var ui, urgent, nonBlocking, keepOpen bool
 	var keepList string
 	var attachments []string
 	cmd := &cobra.Command{
@@ -270,7 +270,9 @@ Readback clears ambient project context and checks the card's Tasks project in G
 independent of the working directory; it also works with older Home plugins.
 If Tasks returns no project id, readback does not filter by project.
 --project is the tasks project. --ask-file is a JSON object with
-question, options and optionally subject, recommendation, ask_key, project and project_root.
+question, options and optionally subject, recommendation, ask_key, project, project_root and keep_open.
+Setting keep_open (at the top level, on an option, or via --keep-open) declares explicitly pending
+further work so Home keeps the task open instead of auto-closing it to done after a pick.
 Optional review_by is an offset-bearing RFC 3339 instant. An option can declare
 expected_outcome with schema 1, a kind, a typed target and an optional by_when
 with exactly one of at (an RFC 3339 instant) or after_seconds (positive elapsed seconds).
@@ -462,6 +464,9 @@ Any other urgency is refused. It works on every kind of card; a machine blocker 
 			if cmd.Flags().Changed("stopped") {
 				ask["stopped"] = stopped
 			}
+			if cmd.Flags().Changed("keep-open") {
+				ask["keep_open"] = keepOpen
+			}
 			if err := homeask.CheckStopped(ask); err != nil {
 				return &usageError{err.Error()}
 			}
@@ -602,6 +607,7 @@ Any other urgency is refused. It works on every kind of card; a machine blocker 
 	}
 	cmd.Flags().BoolVar(&urgent, "urgent", false, "Label this card urgent")
 	cmd.Flags().BoolVar(&nonBlocking, "non-blocking", false, "Hold for needs-mk release")
+	cmd.Flags().BoolVar(&keepOpen, "keep-open", false, "Keep the task open after a pick when further work remains")
 	cmd.Flags().StringVar(&keepList, "keep-list", "", "Label: spend, credentials, sign-ins/payments, tags/releases/publishes, force-pushes, standing-approvals")
 	cmd.Flags().BoolVar(&ui, "ui", false, "Mark a UI card; play and merge require a screenshot or video")
 	cmd.Flags().StringArrayVar(&attachments, "attach", nil, "Non-symlink, non-empty png/jpg/jpeg/webp/gif/mp4/webm media file; repeatable")

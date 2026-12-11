@@ -741,11 +741,22 @@ export class Service {
         ...n, payload: `Home pick ${pickId} is handler-owned. Information only; do not relay or act. Consult generation ${String(d.generation)} action readback for decision ${decisionId}.`,
       })));
     }
+    const keepOpen = ask.keep_open === true || option.keep_open === true;
     const cardWrites = isCard
       ? pickWrites(
           { id: decisionId, task_id: String(d.task_id) },
-          { option_id: optionId, option_label: option.label, by, generation: Number(d.generation), picked_at: this.now(), reason: multi ? multi.words : isOther ? otherText : (reason ?? null),
-            ...(relay ? { via: { surface: "claude-code" as const, session_id: relay.session_id, host: relay.host, signer_fingerprint: relay.signer_fingerprint } } : {}) },
+          {
+            option_id: optionId,
+            option_label: option.label,
+            by,
+            generation: Number(d.generation),
+            picked_at: this.now(),
+            reason: multi ? multi.words : isOther ? otherText : (reason ?? null),
+            pick_id: pickId,
+            track_status: true,
+            ...(keepOpen ? { keep_open: true } : {}),
+            ...(relay ? { via: { surface: "claude-code" as const, session_id: relay.session_id, host: relay.host, signer_fingerprint: relay.signer_fingerprint } } : {}),
+          },
         )
       : [];
     // Only mk's own pick mints, and it does so in the pick's transaction. A record is not an authorization.

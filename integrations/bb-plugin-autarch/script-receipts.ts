@@ -30,7 +30,7 @@ export function receiptLogPath(): string | undefined {
 export function scriptConfirmation(card: Card): ScriptRef | null {
   if (card.move?.kind !== "script" || !card.move.confirm_receipt || card.pull || card.root_run ||
       card.secret || card.cujgel || card.ask.questions || card.ask.auto_close || card.ask.pr_target ||
-      card.subject_key || card.signals) return null;
+      card.ask.keep_open || card.subject_key || card.signals) return null;
   const options = card.ask.options as Record<string, unknown>[] | undefined;
   if (options?.length !== 2) return null;
   for (const [id, label] of [["done", "Done"], ["not-now", "Not now"]] as const) {
