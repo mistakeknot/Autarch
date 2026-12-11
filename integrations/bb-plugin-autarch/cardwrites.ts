@@ -236,7 +236,9 @@ export class CardWriter {
   private deleteTracked(taskId: string, match?: { decision_id: string; pick_id?: string }): void {
     if (match) {
       const cur = this.readTracked(taskId);
-      if (!cur || cur.decision_id !== match.decision_id || (match.pick_id !== undefined && cur.pick_id !== match.pick_id)) return;
+      if (!cur) return;
+      const matches = cur.decision_id === match.decision_id && (match.pick_id === undefined || cur.pick_id === match.pick_id);
+      if (!matches && this.canReconcileTracked(cur)) return;
     }
     this.db.prepare("DELETE FROM settings_kv WHERE key = ?").run(this.trackedKey(taskId));
   }
@@ -458,16 +460,16 @@ export class CardWriter {
     const due: TrackedTaskStatus[] = [];
 
     for (const entry of entries) {
+      if (archivedThreadId !== undefined && !entry.thread_ids?.includes(archivedThreadId)) continue;
+      if (!this.canReconcileTracked(entry)) {
+        this.deleteTracked(entry.task_id, entry);
+        continue;
+      }
       if (archivedThreadId !== undefined) {
-        if (!entry.thread_ids?.includes(archivedThreadId)) continue;
         // On a matching archive event, bypass routine revisit spacing, but still respect error backoff.
         if (entry.attempt && entry.next_try_at && entry.next_try_at > nowIso) continue;
       } else {
         if (entry.next_try_at && entry.next_try_at > nowIso) continue;
-      }
-      if (!this.canReconcileTracked(entry)) {
-        this.deleteTracked(entry.task_id, entry);
-        continue;
       }
       due.push(entry);
     }
