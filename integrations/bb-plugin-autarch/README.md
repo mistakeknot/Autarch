@@ -37,14 +37,31 @@ Rollback needs no manual dedup reset: older writers append above the watermark.
 
 ## Signed relay picks
 
-`bb home relay-card KEY` reads a card's live decision, revision and options (read-only).
+`bb home relay-card KEY` reads a card's live decision, generation, revision and options.
+An open decision has `pick_id: null`. Reading the card leaves it available to every session.
 For a closed card it exits 5 and writes a JSON report to stdout alongside the existing
-stderr diagnostic. The report includes `key`, `decision_id`, `revision`, `channel`,
+stderr diagnostic. The report includes `key`, `decision_id`, `generation`, `revision`, the original `pick_id`, `channel`,
 `closed_at`, `option_id`, `option_label` and `replacement_key`. The channel is `home`
 (mk on Home), `signed-relay`, `vizier-rule`, `withdrawn` or `superseded`. Unavailable
 fields are `null`. Other refusals can also exit 5, so check for a report before reading
 its fields. To check a pinned selection, require a recorded pick channel and compare
 the key, decision ID, revision and option ID with the pinned values.
+
+`bb home relay-claim KEY --session ID --decision ID --revision REV` marks the open card
+as being asked in Claude Code. Use the decision and revision from `relay-card`. The server
+returns the session, decision, revision and expiry. The same session can renew for ten
+minutes. A competing session gets exit 5 and the active claim on stdout. A changed,
+closed or held card refuses the claim. Expiry or a new decision or revision ends it.
+
+Home shows the expiry and keeps its answer controls available. A claimed card counts
+as waiting under the usual rules for holds and Later. A claim grants no pick authority.
+The first successfully committed pick is final and clears the matching claim. A refusal
+leaves the claim in place. A later conflicting answer gets the existing conflict.
+
+`bb home pick-action --pick ID --json` returns an ordinary pick as `kind: "no-action"`,
+including its recorded `option_id`, `revision`, `surface` and `reason`. For a multi-answer
+pick, `answers` maps question IDs to option IDs. Older picks without recorded IDs
+return `"unavailable"` for this field.
 
 `bb home relay-pick --request-stdin` records a pick that was signed on the operator's own
 machine with an OpenSSH key (`ssh-keygen -Y sign`, namespace `citadel-pick`); the signature,

@@ -9,8 +9,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Asks } from "../asks.js";
 import { Catchup } from "../catchup.js";
 import { homeCli } from "../cli.js";
+import { buildQueue } from "../queueview.js";
+import { waitingNow } from "../waiting.js";
 import { buildFeed, renderLine } from "../feed.js";
-import { canonicalJson, hasDuplicateKeys, relayCardView, relayPick, SIGNED_AT_MAX_AGE_MS, SIGNED_AT_MAX_SKEW_MS } from "../relaypick.js";
+import { canonicalJson, claimRelayCard, hasDuplicateKeys, relayCardView, relayPick, SIGNED_AT_MAX_AGE_MS, SIGNED_AT_MAX_SKEW_MS } from "../relaypick.js";
 import { verifyRelaySignature } from "../relaysig.js";
 import { cleanupEnvs, opened, pollN, rig, type Rig } from "./card-rig.js";
 import { cleanupKeys, makeSigner, makeTrust, sign, tempDir, type Signer, type Trust } from "./relay-keys.js";
@@ -366,6 +368,153 @@ describe("relay-card and relay-pick on the home CLI", () => {
     });
     return { ...x, run: (argv: string[]) => Promise.resolve(cli.run(argv, {})) };
   }
+  async function claimWorld() {
+    const x = await cliWorld();
+    const claim = (session = "asker", decision = x.g1.id, revision = x.g1.revision) =>
+      x.run(["relay-claim", x.t.key, "--session", session, "--decision", decision, "--revision", revision]);
+    const stored = () => x.w.r.svc.store.setting(`relay-claim:${x.t.id}`);
+    const queued = () => buildQueue(x.w.r.svc, new Asks(x.w.r.svc)).rows[0]?.ask?.claim;
+    return { ...x, claim, stored, queued };
+  }
+  it("holds the SQLite write lock from the eligibility check until the session claim is committed", async () => {
+    const { w, g1, t, claim } = await claimWorld();
+    const second = w.r.env.open();
+    second.store.db.pragma("busy_timeout = 0");
+    const compete = () => claimRelayCard(second, t.key, g1.id, g1.revision, "competitor");
+    const checkCard = w.r.svc.cardRefusal.bind(w.r.svc);
+    const competed = vi.spyOn(w.r.svc, "cardRefusal").mockImplementationOnce((...args) => {
+      expect(compete).toThrow(/database is locked/);
+      return checkCard(...args);
+    });
+    try {
+      expect((await claim()).exitCode).toBe(0);
+      expect(competed).toHaveBeenCalledOnce();
+      expect(compete()).toMatchObject({ ok: false, status: 409, claim: { session_id: "asker" } });
+    } finally { competed.mockRestore(); second.store.db.close(); }
+  });
+  it("keeps ordinary readback available when the historical answer evidence is unreadable", async () => {
+    const { w, g1 } = await ready({ ask: { questions: QUESTIONS, options: [] } });
+    expect(w.r.svc.store.recordPick({ decision_id: g1.id, pick_id: "old", revision: g1.revision,
+      option_id: "answers", by: "mk", surface: "home", reason: "ui: Web; pace: Turn-based" })).toMatchObject({ ok: true });
+    w.r.db.prepare("UPDATE events SET detail_json = '{' WHERE type = 'picked' AND decision_id = ?").run(g1.id);
+    expect(w.r.svc.readPickAction({ pick_id: "old" })).toMatchObject({
+      ok: true, kind: "no-action", pick_id: "old", answers: "unavailable",
+    });
+  });
+  it("renews only the claiming session and rejects a competitor until the exact expiry", async () => {
+    const { w, claim, queued, stored } = await claimWorld();
+    const start = w.r.env.clock.t;
+    const first = await claim();
+    expect(first.exitCode, first.stderr).toBe(0);
+    expect(queued()?.expires_at).toBe(new Date(start + 600_000).toISOString());
+    w.r.advance(60_000);
+    expect((await claim()).exitCode).toBe(0);
+    const renewed = queued();
+    expect(renewed?.expires_at).toBe(new Date(start + 660_000).toISOString());
+    w.r.advance(599_999);
+    const before = stored();
+    const other = await claim("other");
+    expect(other.exitCode).toBe(5);
+    expect(JSON.parse(other.stdout!)).toEqual(renewed);
+    expect(stored()).toBe(before);
+    w.r.advance(1);
+    expect(queued()).toBeUndefined();
+    expect((await claim("other")).exitCode).toBe(0);
+    expect(queued()?.session_id).toBe("other");
+  });
+  it("voids a claim on revision change and refuses stale identifiers without changing the stored claim", async () => {
+    const { w, t, g1, claim, stored, queued } = await claimWorld();
+    expect((await claim()).exitCode).toBe(0);
+    const before = stored();
+    w.r.edit(t, { description: w.r.desc({ key: REQ, question: "A replacement question?" }) });
+    await w.r.poll();
+    const next = w.r.gens(t.id)[1];
+    expect(next.revision).not.toBe(g1.revision);
+    expect(queued()).toBeUndefined();
+    expect((await claim()).exitCode).toBe(5);
+    expect((await claim("other", next.id, g1.revision)).exitCode).toBe(5);
+    expect((await claim("other", g1.id, next.revision)).exitCode).toBe(5);
+    expect(stored()).toBe(before);
+    expect((await claim("other", next.id, next.revision)).exitCode).toBe(0);
+  });
+  it.each(["held", "closed"])("refuses a claim on a %s card without writing", async (state) => {
+    const { w, t, claim, stored } = await claimWorld();
+    if (state === "held") w.r.svc.hold(t.id, "waiting", "vizier", { until: "2099-01-05" });
+    else w.r.db.prepare("UPDATE cards SET state = 'closed' WHERE task_id = ?").run(t.id);
+    expect((await claim()).exitCode).toBe(5);
+    expect(stored()).toBeUndefined();
+  });
+  it("still counts a claimed card as waiting for a Home answer", async () => {
+    const { w, claim, queued } = await claimWorld();
+    expect((await claim()).exitCode).toBe(0);
+    expect(queued()?.session_id).toBe("asker");
+    expect(waitingNow(w.r.svc, w.r.dele, new Catchup(w.r.svc, w.r.dele))).toMatchObject({ total: 1, decide: 1, held: 0 });
+  });
+  it("keeps the claim on refusal and when the pick transaction rolls back", async () => {
+    const { w, g1, claim, stored } = await claimWorld();
+    expect((await claim()).exitCode).toBe(0);
+    const before = stored();
+    expect(w.r.mkPick(g1.id, "invalid", "missing")).toMatchObject({ ok: false, status: 400 });
+    expect(stored()).toBe(before);
+    w.r.db.exec("CREATE TEMP TRIGGER fail_pick BEFORE INSERT ON events WHEN NEW.type = 'picked' BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
+    expect(() => w.r.mkPick(g1.id)).toThrow("test rollback");
+    expect(stored()).toBe(before);
+    expect(picks(w.r).n).toBe(0);
+  });
+  it.each(["home", "claude-code"])("clears the claim when %s commits first and keeps that pick after a conflict", async (first) => {
+    const { w, g1, claim, stored } = await claimWorld();
+    const p = payloadFor(w, KEY);
+    const signed = envelope(w, p);
+    expect((await claim("another-session")).exitCode).toBe(0);
+    expect(stored()).toBeDefined();
+    const home = () => w.r.mkPick(g1.id, "browser", "b");
+    const relay = () => relayPick(signed, w.deps());
+    if (first === "home") {
+      expect(home()).toMatchObject({ ok: true });
+      expect(await relay()).toMatchObject({ ok: false, status: 409, error: expect.stringContaining("no open decision") });
+    } else {
+      expect(await relay()).toMatchObject({ ok: true });
+      expect(home()).toMatchObject({ ok: false, status: 409, error: "already ruled" });
+      expect(await relay()).toMatchObject({ ok: false, status: 409, error: "replay: this pick id was already used" });
+    }
+    expect(stored()).toBeUndefined();
+    expect(picks(w.r).n).toBe(1);
+    const pickId = first === "home" ? "browser" : p.pick_id;
+    expect(w.r.svc.readPickAction({ pick_id: pickId })).toMatchObject({
+      ok: true, kind: "no-action", ordinary_continuation: true, decision_id: g1.id, generation: 1,
+      pick_id: pickId, option_id: first === "home" ? "b" : "a", revision: g1.revision, surface: first,
+    });
+  });
+  it("reads the ordinary option, revision, reason and surface by original pick id", async () => {
+    const { w, g1, run } = await cliWorld();
+    expect(await w.r.validatedMkPick(g1.id, "chosen", "b", "Per day works")).toMatchObject({ ok: true });
+    const read = await run(["pick-action", "--pick", "chosen", "--json"]);
+    expect(JSON.parse(read.stdout!)).toEqual({
+      ok: true, kind: "no-action", ordinary_continuation: true, pick_id: "chosen", decision_id: g1.id,
+      generation: 1, option_id: "b", revision: g1.revision, surface: "home", reason: "Per day works",
+    });
+  });
+  it.each(["home", "claude-code", "historical", "historical signed"])("reads structured multi-answer IDs for %s or explicitly reports missing history", async (surface) => {
+    const { w, g1 } = await ready({ ask: { questions: QUESTIONS, options: [] } });
+    const answers = { ui: "web", pace: "turns" };
+    const pickId = randomUUID();
+    if (surface === "historical") {
+      expect(w.r.svc.store.recordPick({ decision_id: g1.id, pick_id: pickId, revision: g1.revision,
+        option_id: "answers", by: "mk", surface: "home", reason: "ui: Web; pace: Turn-based" })).toMatchObject({ ok: true });
+    } else if (surface === "home") {
+      expect(w.r.svc.pick(g1.id, "answers", g1.revision, pickId, "mk", "home", "my note", undefined, undefined, answers)).toMatchObject({ ok: true });
+    } else {
+      const p = payloadFor(w, KEY, { pick_id: pickId, option_id: "answers", answers });
+      expect(await relayPick(envelope(w, p), w.deps())).toMatchObject({ ok: true });
+      if (surface === "historical signed") {
+        w.r.db.prepare("UPDATE events SET detail_json = json_remove(detail_json, '$.answers') WHERE type = 'picked' AND decision_id = ?").run(g1.id);
+      }
+    }
+    w.r.restart();
+    expect(w.r.svc.readPickAction({ pick_id: pickId })).toMatchObject({
+      kind: "no-action", option_id: "answers", answers: surface === "historical" ? "unavailable" : answers,
+    });
+  });
   it("relay-card prints the live decision, revision and options and grants nothing", async () => {
     const { w, g1, run } = await cliWorld();
     const out = await run(["relay-card", KEY]);

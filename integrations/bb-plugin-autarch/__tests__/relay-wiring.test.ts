@@ -50,13 +50,30 @@ describe("closed relay-card reports through wireHome", () => {
     const { t, g1 } = await opened(r);
     const f = fakeBb();
     const handle = createStoreHandle(() => r.db, {});
-    wireHome(f.bb, handle, cfg, { serve, sdk: new FakeSdk() });
+    const { handlers } = wireHome(f.bb, handle, cfg, { serve, sdk: new FakeSdk() });
     return {
-      r, t, g1, f,
+      r, t, g1, f, handlers,
       dispose: () => { f.disposers.forEach((d) => d()); handle.dispose(); },
-      identity: { key: t.key, decision_id: g1.id, revision: g1.revision },
+      identity: { key: t.key, decision_id: g1.id, revision: g1.revision, generation: 1 },
     };
   }
+
+  it("publishes a successful claim and shows it in Home's asks and queue", async () => {
+    const { g1, f, t, handlers, dispose } = await fixture();
+    try {
+      const args = ["relay-claim", t.key, "--decision", g1.id, "--revision", g1.revision, "--session"];
+      const claimed = await f.run([...args, "session-a"]);
+      expect(claimed.exitCode, claimed.stderr).toBe(0);
+      const claim = JSON.parse(claimed.stdout!);
+      expect(claim).toMatchObject({ decision_id: g1.id, revision: g1.revision, session_id: "session-a" });
+      expect((await handlers.listAsks(null)).owed[0]).toMatchObject({ ask: { claim }, held: null });
+      expect((await handlers.queue({})).rows[0]).toMatchObject({ ask: { claim }, held: null });
+      const busy = await f.run([...args, "session-b"]);
+      expect(busy.exitCode).toBe(5);
+      expect(JSON.parse(busy.stdout!)).toEqual(claim);
+      expect(f.published.mock.calls).toEqual([["home-queue-changed", {}]]);
+    } finally { dispose(); }
+  });
 
   it("reports the recorded Home option even when the caller pinned a different option", async () => {
     const { r, t, g1, f, dispose, identity } = await fixture();
@@ -64,12 +81,12 @@ describe("closed relay-card reports through wireHome", () => {
       const live = await f.run(["relay-card", t.key]);
       expect(live.exitCode).toBe(0);
       const pinned = { ...identity, option_id: "a" };
-      expect(JSON.parse(live.stdout!)).toMatchObject(identity);
+      expect(JSON.parse(live.stdout!)).toMatchObject({ ...identity, pick_id: null });
       r.advance(1234);
       expect(r.mkPick(g1.id, "picked-at-home", "b")).toMatchObject({ ok: true });
       const report = await readClosure(r, f, t.key);
       expect(report).toEqual({
-        ...identity, channel: "home", closed_at: r.env.now(),
+        ...identity, pick_id: "picked-at-home", channel: "home", closed_at: r.env.now(),
         option_id: "b", option_label: "Per day", replacement_key: null,
       });
       expect(report).not.toMatchObject(pinned);
@@ -93,7 +110,7 @@ describe("closed relay-card reports through wireHome", () => {
       r.enableDelegation();
       expect(r.vizierPick(g1.id)).toMatchObject({ ok: true });
       expect(await readClosure(r, f, t.key)).toEqual({
-        ...identity, channel: "vizier-rule", closed_at: r.env.now(),
+        ...identity, pick_id: `rule:${g1.id}`, channel: "vizier-rule", closed_at: r.env.now(),
         option_id: "a", option_label: "Per project", replacement_key: null,
       });
     } finally { dispose(); }
@@ -107,7 +124,7 @@ describe("closed relay-card reports through wireHome", () => {
       const at = r.env.now();
       r.advance(1234);
       expect(await readClosure(r, f, t.key)).toEqual({
-        ...identity, channel: "withdrawn", closed_at: at, option_id: null, option_label: null, replacement_key: null,
+        ...identity, pick_id: null, channel: "withdrawn", closed_at: at, option_id: null, option_label: null, replacement_key: null,
       });
     } finally { dispose(); }
   });
@@ -121,7 +138,7 @@ describe("closed relay-card reports through wireHome", () => {
       r.db.prepare("UPDATE decisions SET supersedes = ? WHERE id = ?").run(g1.id, next.id);
       if (!hasKey) r.db.prepare("UPDATE cards SET card_key = NULL WHERE task_id = ?").run(replacement.id);
       expect(await readClosure(r, f, t.key)).toEqual({
-        ...identity, channel: "superseded", closed_at: next.filed_at, option_id: null, option_label: null,
+        ...identity, pick_id: null, channel: "superseded", closed_at: next.filed_at, option_id: null, option_label: null,
         replacement_key: hasKey ? replacement.key : null,
       });
     } finally { dispose(); }
@@ -135,10 +152,10 @@ describe("closed relay-card reports through wireHome", () => {
       const live = await f.run(["relay-card", t.key]);
       expect(live.exitCode).toBe(0);
       const g2 = r.gens(t.id)[1];
-      expect(JSON.parse(live.stdout!)).toMatchObject({ decision_id: g2.id, revision: g2.revision });
+      expect(JSON.parse(live.stdout!)).toMatchObject({ decision_id: g2.id, revision: g2.revision, generation: 2, pick_id: null });
       r.db.prepare("UPDATE cards SET state = 'closed' WHERE task_id = ?").run(t.id);
       expect(await readClosure(r, f, t.key)).toEqual({
-        key: t.key, decision_id: g2.id, revision: g2.revision, channel: null, closed_at: null,
+        key: t.key, decision_id: g2.id, revision: g2.revision, generation: 2, pick_id: null, channel: null, closed_at: null,
         option_id: null, option_label: null, replacement_key: null,
       });
     } finally { dispose(); }
@@ -151,7 +168,7 @@ describe("closed relay-card reports through wireHome", () => {
         decision_id: g1.id, revision: g1.revision, pick_id: "legacy", option_id: "b", by: "mk", surface: "cli",
       })).toMatchObject({ ok: true });
       expect(await readClosure(r, f, t.key)).toEqual({
-        ...identity, channel: null, closed_at: r.env.now(), option_id: "b", option_label: "Per day", replacement_key: null,
+        ...identity, pick_id: "legacy", channel: null, closed_at: r.env.now(), option_id: "b", option_label: "Per day", replacement_key: null,
       });
     } finally { dispose(); }
   });
@@ -208,7 +225,7 @@ describe("relay-card and relay-pick through wireHome", () => {
       expect(r.db.prepare("SELECT surface FROM picks WHERE decision_id = ?").get(view.decision_id)).toMatchObject({ surface: "cli" });
       expect((r.db.prepare("SELECT COUNT(*) AS n FROM relay_picks").get() as { n: number }).n).toBe(1);
       expect(await readClosure(r, f, task.key)).toEqual({
-        key: task.key, decision_id: view.decision_id, revision: view.revision,
+        key: task.key, decision_id: view.decision_id, revision: view.revision, generation: 1, pick_id: JSON.parse(text).pick_id,
         channel: "signed-relay", closed_at: r.svc.store.pick(view.decision_id)?.picked_at,
         option_id: "a", option_label: "Per project", replacement_key: null,
       });

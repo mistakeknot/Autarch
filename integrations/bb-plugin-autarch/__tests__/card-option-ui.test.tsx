@@ -43,6 +43,20 @@ it("preselects without a pick, RPC write, submit or confirmation; mk's click ans
   expect(host.querySelector('[data-cujgel-suggestion]')).toBeNull();
   expect(host.querySelector('[data-suggested]')).toBeNull();
 });
+it("shows when the Claude Code claim expires, keeps Home usable, and removes the notice at expiry", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2030-01-01T00:00:00Z"));
+    const claim = { decision_id: ask.id, revision: ask.revision, session_id: "mac", expires_at: "2030-01-01T00:10:00.000Z" };
+    await mount("first", { ...ask, ask: { ...ask.ask, claim } });
+    expect(host.textContent).toContain("Being asked in Claude Code");
+    expect(host.querySelector("time[datetime]")?.getAttribute("datetime")).toBe(claim.expires_at);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-option="second"]')!.click());
+    expect(pick).toHaveBeenCalledWith(ask.id, "second", ask.revision);
+    await act(async () => vi.advanceTimersByTime(600_000));
+    expect(host.textContent).not.toContain("Being asked in Claude Code");
+  } finally { vi.useRealTimers(); }
+});
 it("uses pressed styling only for a real pick in flight, with no suggestion status",async()=>{
   let finish!:(value:{ok:boolean})=>void;
   pick.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));

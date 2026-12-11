@@ -25,7 +25,7 @@ const NEEDS_END = "a hold needs its end: pass --until DATE (for example 2026-11-
 export type Hold = { reason: string; by: string; at: string; n?: string; end?: HoldEnd };
 /** mk set the card aside to do after the fast ones (bead mk-8741). The card stays open and unruled. */
 export type Later = { at: string; by: string };
-import { readAsk, UNREADABLE_REFUSAL as UNREADABLE_PICK } from "./askbody.js";
+import { owedAsk, readAsk, UNREADABLE_REFUSAL as UNREADABLE_PICK } from "./askbody.js";
 import { identity, normalizedJson, parseAsk, parseExistingAsk, revision, semanticKey, type Ask, type Question } from "./model.js";
 import { pickWrites } from "./cardwrites.js";
 
@@ -764,7 +764,7 @@ export class Service {
     try {
       res = this.store.recordPick(
         { decision_id: decisionId, pick_id: pickId, option_id: optionId, revision: rev, by, surface, reason: storedReason, params_hash: hash, approval, guard: () => entryGuard?.() ?? guard?.() ?? (d.source === "card" ? this.cardRefusal(String(d.task_id), relay !== undefined) : null),
-          ...(owned ? { capture: () => { capturePick(this.store, decisionId, "live", this.now()); } } : {}), ...(relay ? { relay } : {}) },
+          ...(multi ? { answers } : {}), ...(owned ? { capture: () => { capturePick(this.store, decisionId, "live", this.now()); } } : {}), ...(relay ? { relay } : {}) },
         obligations,
         cardWrites,
       );
@@ -1528,6 +1528,15 @@ export class Service {
   }
   holds(): Record<string, Hold> {
     return Object.fromEntries(Object.entries(this.readHolds()).map(([id, h]) => [id, copyHold(h)]));
+  }
+  /** Display metadata for an open ask. The stored question and its revision stay immutable. */
+  relayClaimView(d: Row) {
+    const claim = typeof d.task_id === "string" && this.store.relayClaim(d.task_id, d.id, d.revision, this.now());
+    return claim ? { claim } : {};
+  }
+  owedAskView(d: Row) {
+    const view = owedAsk(d.body_json, d.source);
+    return { ...view, ask: { ...view.ask, ...this.relayClaimView(d) } };
   }
   /**
    * Why a card cannot be ruled right now, or null when it can. Always: a project with no verified root (revision 3: bind the
