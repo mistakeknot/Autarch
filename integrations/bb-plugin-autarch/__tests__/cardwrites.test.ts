@@ -1,6 +1,6 @@
 // Task 2.5: the card write-back worker (plan 1.3.8): mirror comment, idempotent unlabel, backoff.
 import { afterEach, describe, expect, it } from "vitest";
-import { commentBody } from "../cardwrites.js";
+import { commentBody, TRACKED_TASK_STATUS_PREFIX, type TrackedTaskStatus } from "../cardwrites.js";
 import { cleanupEnvs, opened, pollN, rig } from "./card-rig.js";
 
 afterEach(cleanupEnvs);
@@ -161,5 +161,368 @@ describe("card write-back", () => {
 
   it("the comment body names the write for idempotency", () => {
     expect(commentBody("cw-x", { option_label: "A", by: "mk", generation: 2 })).toBe("Ruled: A (Home, advisory; ruled by: mk) generation 2\n\nhome-write: cw-x");
+  });
+});
+
+describe("prospective post-pick task status lifecycle", () => {
+  const trackedOf = (r: ReturnType<typeof rig>, taskId: string): TrackedTaskStatus | null => {
+    const row = r.db.prepare("SELECT value FROM settings_kv WHERE key = ?").get(`${TRACKED_TASK_STATUS_PREFIX}${taskId}`) as { value: string } | undefined;
+    return row ? (JSON.parse(row.value) as TrackedTaskStatus) : null;
+  };
+  const statusOf = (r: ReturnType<typeof rig>, taskId: string) => r.fake.tasks.find((x) => x.id === taskId)!.status;
+
+  it("moves future picks with a working or starting thread to in_progress with minimal tracked state", async () => {
+    for (const liveStatus of ["working", "starting"] as const) {
+      const r = rig({ getThread: async () => ({ archivedAt: null, deletedAt: null }) });
+      const { t, g1 } = await opened(r);
+      r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus });
+      expect(r.mkPick(g1.id, `p-${liveStatus}`, "a")).toMatchObject({ ok: true });
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("in_progress");
+      const entry = trackedOf(r, t.id);
+      expect(entry).toEqual({ v: 1, task_id: t.id, decision_id: g1.id, pick_id: `p-${liveStatus}` });
+    }
+  });
+
+  it("closes immediately to done when no work remains (no threads, all completed, or all archived even with stale working)", async () => {
+    // No attached threads
+    {
+      const r = rig();
+      const { t, g1 } = await opened(r);
+      expect(r.mkPick(g1.id, "p-empty", "a")).toMatchObject({ ok: true });
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("done");
+      expect(trackedOf(r, t.id)).toBeNull();
+    }
+    // All completed
+    {
+      const r = rig({ getThread: async () => ({ archivedAt: null, deletedAt: null }) });
+      const { t, g1 } = await opened(r);
+      r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "completed" });
+      expect(r.mkPick(g1.id, "p-done", "a")).toMatchObject({ ok: true });
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("done");
+      expect(trackedOf(r, t.id)).toBeNull();
+    }
+    // All archived via thread lookup, even when listTaskThreads reports stale working
+    {
+      const r = rig({ getThread: async () => ({ archivedAt: 1733900000000, deletedAt: null }) });
+      const { t, g1 } = await opened(r);
+      r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "working" });
+      expect(r.mkPick(g1.id, "p-stale-arch", "a")).toMatchObject({ ok: true });
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("done");
+      expect(trackedOf(r, t.id)).toBeNull();
+    }
+  });
+
+  it("does not equate idle or failed with completion; closes tracked card on final completion", async () => {
+    const r = rig({ getThread: async () => ({ archivedAt: null, deletedAt: null }) });
+    const { t, g1 } = await opened(r);
+    r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "working" });
+    expect(r.mkPick(g1.id, "p1", "a")).toMatchObject({ ok: true });
+    await r.poll();
+    expect(statusOf(r, t.id)).toBe("in_progress");
+
+    // Ordinary idle after a turn can precede more work
+    r.fake.threads[0]!.liveStatus = "idle";
+    await r.poll();
+    expect(statusOf(r, t.id)).toBe("in_progress");
+    expect(trackedOf(r, t.id)).not.toBeNull();
+
+    // Ordinary failure after a turn can precede retry/more work
+    r.fake.threads[0]!.liveStatus = "failed";
+    await r.poll();
+    expect(statusOf(r, t.id)).toBe("in_progress");
+    expect(trackedOf(r, t.id)).not.toBeNull();
+
+    // Resumes working, then reaches final completion
+    r.fake.threads[0]!.liveStatus = "working";
+    await r.poll();
+    expect(statusOf(r, t.id)).toBe("in_progress");
+
+    r.fake.threads[0]!.liveStatus = "completed";
+    await r.poll();
+    expect(statusOf(r, t.id)).toBe("done");
+    expect(trackedOf(r, t.id)).toBeNull();
+  });
+
+  it("recovers tracked cards when all attached threads are archived (missed archive event, even with stale liveStatus)", async () => {
+    for (const staleStatus of ["idle", "failed", "working"] as const) {
+      let archived = false;
+      const r = rig({
+        getThread: async () => ({ archivedAt: archived ? 1733900000000 : null, deletedAt: null }),
+      });
+      const { t, g1 } = await opened(r);
+      r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "working" });
+      expect(r.mkPick(g1.id, `p-${staleStatus}`, "a")).toMatchObject({ ok: true });
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("in_progress");
+
+      // Thread archives while event was missed; listTaskThreads omits archivedAt and carries stale liveStatus
+      archived = true;
+      r.fake.threads[0]!.liveStatus = staleStatus;
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("done");
+      expect(trackedOf(r, t.id)).toBeNull();
+    }
+
+    // Live thread.archived path via queue.drainWriter()
+    let archived = false;
+    const r = rig({ getThread: async () => ({ archivedAt: archived ? 1733900000000 : null, deletedAt: null }) });
+    const { t, g1 } = await opened(r);
+    r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "working" });
+    expect(r.mkPick(g1.id, "p-drain", "a")).toMatchObject({ ok: true });
+    await r.poll();
+    expect(statusOf(r, t.id)).toBe("in_progress");
+    archived = true;
+    await r.q.drainWriter();
+    expect(statusOf(r, t.id)).toBe("done");
+    expect(trackedOf(r, t.id)).toBeNull();
+  });
+
+  it("preserves explicit keep_open at top level and on the picked option", async () => {
+    // Top-level keep_open: stays open with no threads, and stays in_progress after working thread completes
+    {
+      const r = rig();
+      const { t, g1 } = await opened(r, { ask: { keep_open: true } });
+      expect(r.mkPick(g1.id, "p-top-empty", "a")).toMatchObject({ ok: true });
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("todo");
+      expect(trackedOf(r, t.id)).toBeNull();
+    }
+    {
+      const r = rig({ getThread: async () => ({ archivedAt: null, deletedAt: null }) });
+      const { t, g1 } = await opened(r, { ask: { keep_open: true } });
+      r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "working" });
+      expect(r.mkPick(g1.id, "p-top-work", "a")).toMatchObject({ ok: true });
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("in_progress");
+      expect(trackedOf(r, t.id)).toBeNull();
+      r.fake.threads[0]!.liveStatus = "completed";
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("in_progress");
+    }
+    // Option-level keep_open: picking option a keeps open; picking option b closes normally
+    const opts = [
+      { id: "a", label: "Keep going", kind: "instruction", instruction: "Continue work.", reversible: true, keep_open: true },
+      { id: "b", label: "Wrap up", kind: "instruction", instruction: "Finish now.", reversible: true },
+    ];
+    {
+      const r = rig();
+      const { t, g1 } = await opened(r, { ask: { options: opts } });
+      expect(r.mkPick(g1.id, "p-opt-keep", "a")).toMatchObject({ ok: true });
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("todo");
+      expect(trackedOf(r, t.id)).toBeNull();
+    }
+    {
+      const r = rig();
+      const { t, g1 } = await opened(r, { ask: { options: opts } });
+      expect(r.mkPick(g1.id, "p-opt-close", "b")).toMatchObject({ ok: true });
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("done");
+      expect(trackedOf(r, t.id)).toBeNull();
+    }
+  });
+
+  it("preserves multiple-thread and handoff continuity until all attached threads complete or archive", async () => {
+    const archivedIds = new Set<string>();
+    const r = rig({
+      getThread: async (id) => ({ archivedAt: archivedIds.has(id) ? 1733900000000 : null, deletedAt: null }),
+    });
+    const { t, g1 } = await opened(r);
+    r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "working" });
+    expect(r.mkPick(g1.id, "p-handoff", "a")).toMatchObject({ ok: true });
+    await r.poll();
+    expect(statusOf(r, t.id)).toBe("in_progress");
+
+    // Handoff: thr_b attaches and works while thr_a archives
+    r.fake.threads.push({ taskId: t.id, threadId: "thr_b", liveStatus: "working" });
+    archivedIds.add("thr_a");
+    await r.poll();
+    expect(statusOf(r, t.id)).toBe("in_progress");
+
+    // thr_b goes idle briefly: must not close
+    r.fake.threads[1]!.liveStatus = "idle";
+    await r.poll();
+    expect(statusOf(r, t.id)).toBe("in_progress");
+
+    // thr_b completes while thr_a is archived: all attached threads finished -> close
+    r.fake.threads[1]!.liveStatus = "completed";
+    await r.poll();
+    expect(statusOf(r, t.id)).toBe("done");
+    expect(trackedOf(r, t.id)).toBeNull();
+  });
+
+  it("drops tracked state on generation supersession and guards against reopening during awaited operations", async () => {
+    // Supersession via bring-back while tracked
+    {
+      const r = rig({ getThread: async () => ({ archivedAt: null, deletedAt: null }) });
+      const { t, g1 } = await opened(r);
+      r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "working" });
+      expect(r.mkPick(g1.id, "p-g1", "a")).toMatchObject({ ok: true });
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("in_progress");
+      expect(trackedOf(r, t.id)?.decision_id).toBe(g1.id);
+
+      expect(r.dele.bringBack(t.id, g1.id, "thr_a", {}, undefined, "unknown")).toMatchObject({ ok: true });
+      r.fake.threads[0]!.liveStatus = "completed";
+      await r.poll();
+      expect(statusOf(r, t.id)).not.toBe("done");
+      expect(trackedOf(r, t.id)).toBeNull();
+    }
+
+    // Reopening during awaited getThread inside reconcileTrackedTasks must not close the reopened card
+    {
+      let onLookup: (() => void) | null = null;
+      const r = rig({
+        getThread: async () => {
+          onLookup?.();
+          return { archivedAt: 1733900000000, deletedAt: null };
+        },
+      });
+      const { t, g1 } = await opened(r);
+      r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "idle" });
+      // Seed as tracked while unarchived first
+      const r0 = r;
+      r0.db.prepare("INSERT OR REPLACE INTO settings_kv(key, value) VALUES (?, ?)").run(
+        `${TRACKED_TASK_STATUS_PREFIX}${t.id}`,
+        JSON.stringify({ v: 1, task_id: t.id, decision_id: g1.id, pick_id: "p-race" }),
+      );
+      expect(r.mkPick(g1.id, "p-race", "a")).toMatchObject({ ok: true });
+      // Settle initial card_writes so only reconcileTrackedTasks runs
+      r.db.prepare("UPDATE card_writes SET state = 'done'").run();
+      t.labelIds = [];
+      t.status = "in_progress";
+      onLookup = () => {
+        onLookup = null;
+        expect(r.dele.bringBack(t.id, g1.id, "thr_a", {}, undefined, "unknown")).toMatchObject({ ok: true });
+      };
+      await r.writer.drain();
+      expect(statusOf(r, t.id)).toBe("in_progress");
+      expect(trackedOf(r, t.id)).toBeNull();
+    }
+
+    // Reopening during awaited getThread inside initial unlabel run() must not setStatus or save tracked state
+    {
+      let onLookup: (() => void) | null = null;
+      const r = rig({
+        getThread: async () => {
+          onLookup?.();
+          return { archivedAt: null, deletedAt: null };
+        },
+      });
+      const { t, g1 } = await opened(r);
+      r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "working" });
+      expect(r.mkPick(g1.id, "p-run-race", "a")).toMatchObject({ ok: true });
+      onLookup = () => {
+        onLookup = null;
+        expect(r.dele.bringBack(t.id, g1.id, "thr_a", {}, undefined, "unknown")).toMatchObject({ ok: true });
+      };
+      await r.writer.drain();
+      expect(statusOf(r, t.id)).toBe("todo");
+      expect(trackedOf(r, t.id)).toBeNull();
+    }
+  });
+
+  it("preserves pre-upgrade legacy write behavior when track_status is absent", async () => {
+    // Working thread with legacy unlabel payload: leaves todo, does not move to in_progress or track
+    {
+      const r = rig();
+      const { t, g1 } = await opened(r);
+      r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "working" });
+      expect(r.mkPick(g1.id, "p-leg-work", "a")).toMatchObject({ ok: true });
+      r.db.prepare("UPDATE card_writes SET payload = ? WHERE kind = 'unlabel'").run(JSON.stringify({ option_id: "a", by: "mk" }));
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("todo");
+      expect(trackedOf(r, t.id)).toBeNull();
+    }
+    // Idle thread with legacy unlabel payload: closes to done immediately (pre-upgrade activeThreadCount === 0)
+    {
+      const r = rig();
+      const { t, g1 } = await opened(r);
+      r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "idle" });
+      expect(r.mkPick(g1.id, "p-leg-idle", "a")).toMatchObject({ ok: true });
+      r.db.prepare("UPDATE card_writes SET payload = ? WHERE kind = 'unlabel'").run(JSON.stringify({ option_id: "a", by: "mk" }));
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("done");
+      expect(trackedOf(r, t.id)).toBeNull();
+    }
+  });
+
+  it("retries transient reconciliation errors with backoff and survives process restart", async () => {
+    let failGetThread = false;
+    let archived = false;
+    const r = rig({
+      getThread: async () => {
+        if (failGetThread) throw new Error("thread lookup unavailable");
+        return { archivedAt: archived ? 1733900000000 : null, deletedAt: null };
+      },
+    });
+    const { t, g1 } = await opened(r);
+    r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "working" });
+    expect(r.mkPick(g1.id, "p-restart", "a")).toMatchObject({ ok: true });
+    await r.poll();
+    expect(statusOf(r, t.id)).toBe("in_progress");
+
+    // Transient failure records backoff
+    archived = true;
+    failGetThread = true;
+    await r.poll();
+    expect(statusOf(r, t.id)).toBe("in_progress");
+    const backedOff = trackedOf(r, t.id);
+    expect(backedOff?.attempt).toBe(1);
+    expect(backedOff?.last_error).toContain("thread lookup unavailable");
+
+    // Restart over the same SQLite DB; recover once backoff elapses
+    r.restart();
+    failGetThread = false;
+    await r.poll(); // still inside backoff window
+    expect(statusOf(r, t.id)).toBe("in_progress");
+    await pollN(r, 2);
+    expect(statusOf(r, t.id)).toBe("done");
+    expect(trackedOf(r, t.id)).toBeNull();
+  });
+
+  it("preserves live asks, terminal tasks, and non-pick removals", async () => {
+    // Live needs-mk label on a tracked task is preserved and never closed
+    {
+      const r = rig({ getThread: async () => ({ archivedAt: 1733900000000, deletedAt: null }) });
+      const { t, g1 } = await opened(r);
+      r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "working" });
+      expect(r.mkPick(g1.id, "p-live", "a")).toMatchObject({ ok: true });
+      r.db.prepare("UPDATE card_writes SET state = 'done'").run();
+      r.db.prepare("INSERT OR REPLACE INTO settings_kv(key, value) VALUES (?, ?)").run(
+        `${TRACKED_TASK_STATUS_PREFIX}${t.id}`,
+        JSON.stringify({ v: 1, task_id: t.id, decision_id: g1.id, pick_id: "p-live" }),
+      );
+      await r.writer.drain();
+      expect(statusOf(r, t.id)).toBe("todo");
+      expect(trackedOf(r, t.id)).not.toBeNull();
+    }
+    // Terminal task (canceled) drops tracked state without changing status
+    {
+      const r = rig({ getThread: async () => ({ archivedAt: null, deletedAt: null }) });
+      const { t, g1 } = await opened(r);
+      r.fake.threads.push({ taskId: t.id, threadId: "thr_a", liveStatus: "working" });
+      expect(r.mkPick(g1.id, "p-term", "a")).toMatchObject({ ok: true });
+      await r.poll();
+      expect(trackedOf(r, t.id)).not.toBeNull();
+      r.edit(t, { status: "canceled" });
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("canceled");
+      expect(trackedOf(r, t.id)).toBeNull();
+    }
+    // Non-pick unlabel (move_closed_by) never tracks or closes
+    {
+      const r = rig();
+      const { t, g1 } = await opened(r);
+      expect(r.mkPick(g1.id, "p-nonpick", "a")).toMatchObject({ ok: true });
+      r.db.prepare("UPDATE card_writes SET payload = ? WHERE kind = 'unlabel'").run(JSON.stringify({ move_closed_by: "home", track_status: true }));
+      await r.poll();
+      expect(statusOf(r, t.id)).toBe("todo");
+      expect(trackedOf(r, t.id)).toBeNull();
+    }
   });
 });

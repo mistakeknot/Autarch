@@ -26,9 +26,6 @@ export interface TrackedTaskStatus {
   task_id: string;
   decision_id: string;
   pick_id: string;
-  tracked_at: string;
-  saw_working: boolean;
-  seen_working_threads: string[];
   attempt?: number;
   next_try_at?: string;
   last_error?: string;
@@ -103,26 +100,19 @@ type AttachedWorkState = "working" | "completed" | "archived" | "indeterminate";
 async function evaluateAttachedThreads(
   threads: readonly TaskThread[],
   getThread?: CardWriterOptions["getThread"],
-): Promise<{ state: AttachedWorkState; workingIds: string[] }> {
-  const workingIds: string[] = [];
-  for (const t of threads) {
-    if (t.liveStatus === "starting" || t.liveStatus === "working") {
-      if (t.threadId) workingIds.push(t.threadId);
-      else workingIds.push("");
-    }
-  }
-  if (workingIds.length > 0) return { state: "working", workingIds: [...new Set(workingIds.filter(Boolean))] };
-  if (threads.length === 0) return { state: "indeterminate", workingIds: [] };
+): Promise<AttachedWorkState> {
+  if (threads.length === 0) return "indeterminate";
 
   let completedCount = 0;
   let archivedCount = 0;
+  let hasIndeterminate = false;
   for (const t of threads) {
-    if (t.liveStatus === "completed") {
-      completedCount++;
-      continue;
-    }
     if (t.liveStatus === "archived" || t.archivedAt != null) {
       archivedCount++;
+      continue;
+    }
+    if (t.liveStatus === "completed") {
+      completedCount++;
       continue;
     }
     if (t.threadId && getThread) {
@@ -132,12 +122,16 @@ async function evaluateAttachedThreads(
         continue;
       }
     }
-    // Temporary idleness, unknown thread state, or a missing thread record is never proof that work finished.
-    return { state: "indeterminate", workingIds: [] };
+    if (t.liveStatus === "starting" || t.liveStatus === "working") {
+      return "working";
+    }
+    // Ordinary idle, failed, unknown, or missing thread state is never proof that work finished.
+    hasIndeterminate = true;
   }
-  if (archivedCount === threads.length) return { state: "archived", workingIds: [] };
-  if (completedCount + archivedCount === threads.length && completedCount > 0) return { state: "completed", workingIds: [] };
-  return { state: "indeterminate", workingIds: [] };
+  if (hasIndeterminate) return "indeterminate";
+  if (archivedCount === threads.length) return "archived";
+  if (completedCount + archivedCount === threads.length && completedCount > 0) return "completed";
+  return "indeterminate";
 }
 
 export class CardWriter {
@@ -154,13 +148,32 @@ export class CardWriter {
     return `${TRACKED_TASK_STATUS_PREFIX}${taskId}`;
   }
 
+  private readTracked(taskId: string): TrackedTaskStatus | null {
+    const row = this.db.prepare("SELECT value FROM settings_kv WHERE key = ?").get(this.trackedKey(taskId)) as { value: string } | undefined;
+    if (!row) return null;
+    try {
+      const parsed = JSON.parse(row.value) as TrackedTaskStatus;
+      return parsed && parsed.v === 1 ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private cleanTracked(entry: TrackedTaskStatus): TrackedTaskStatus {
+    return { v: 1, task_id: entry.task_id, decision_id: entry.decision_id, pick_id: entry.pick_id };
+  }
+
   private saveTracked(entry: TrackedTaskStatus): void {
     this.db
       .prepare("INSERT INTO settings_kv(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(this.trackedKey(entry.task_id), JSON.stringify(entry));
   }
 
-  private deleteTracked(taskId: string): void {
+  private deleteTracked(taskId: string, match?: { decision_id: string; pick_id?: string }): void {
+    if (match) {
+      const cur = this.readTracked(taskId);
+      if (!cur || cur.decision_id !== match.decision_id || (match.pick_id !== undefined && cur.pick_id !== match.pick_id)) return;
+    }
     this.db.prepare("DELETE FROM settings_kv WHERE key = ?").run(this.trackedKey(taskId));
   }
 
@@ -258,52 +271,56 @@ export class CardWriter {
       if (!entry || entry.v !== 1 || typeof entry.task_id !== "string" || typeof entry.decision_id !== "string") continue;
       if (entry.next_try_at && entry.next_try_at > nowIso) continue;
       if (!this.canReconcileTracked(entry)) {
-        this.deleteTracked(entry.task_id);
+        this.deleteTracked(entry.task_id, entry);
         continue;
       }
       try {
         const st = await this.tasks.taskState(entry.task_id);
+        if (!this.canReconcileTracked(entry)) {
+          this.deleteTracked(entry.task_id, entry);
+          continue;
+        }
         if (st.state === "deleted" || st.task.status === "done" || st.task.status === "canceled") {
-          this.deleteTracked(entry.task_id);
+          this.deleteTracked(entry.task_id, entry);
           continue;
         }
         if (st.state === "labelled") {
           // Live ask is present on the task; preserve it and never close.
-          if (entry.attempt || entry.last_error || entry.next_try_at) {
-            const { attempt: _a, next_try_at: _n, last_error: _e, ...clean } = entry;
-            this.saveTracked(clean);
-          }
+          if (entry.attempt || entry.last_error || entry.next_try_at) this.saveTracked(this.cleanTracked(entry));
           continue;
         }
         const threads = await this.tasks.listTaskThreads(entry.task_id);
         const work = await evaluateAttachedThreads(threads, this.opts.getThread);
-        if (work.state === "working") {
-          if (st.task.status !== "in_progress") await this.tasks.setStatus(entry.task_id, "in_progress");
-          const merged = [...new Set([...(entry.seen_working_threads ?? []), ...work.workingIds])];
-          const { attempt: _a, next_try_at: _n, last_error: _e, ...clean } = entry;
-          this.saveTracked({ ...clean, saw_working: true, seen_working_threads: merged });
+        if (!this.canReconcileTracked(entry)) {
+          this.deleteTracked(entry.task_id, entry);
           continue;
         }
-        if (work.state === "completed" || work.state === "archived") {
+        if (work === "working") {
+          if (st.task.status !== "in_progress") await this.tasks.setStatus(entry.task_id, "in_progress");
           if (!this.canReconcileTracked(entry)) {
-            this.deleteTracked(entry.task_id);
+            this.deleteTracked(entry.task_id, entry);
             continue;
           }
+          if (entry.attempt || entry.last_error || entry.next_try_at) this.saveTracked(this.cleanTracked(entry));
+          continue;
+        }
+        if (work === "completed" || work === "archived") {
           await this.tasks.setStatus(entry.task_id, "done");
-          this.deleteTracked(entry.task_id);
+          this.deleteTracked(entry.task_id, entry);
           out.done++;
           continue;
         }
-        // Indeterminate (idle, unknown, or detached): do not close; clear any prior transient error.
-        if (entry.attempt || entry.last_error || entry.next_try_at) {
-          const { attempt: _a, next_try_at: _n, last_error: _e, ...clean } = entry;
-          this.saveTracked(clean);
-        }
+        // Indeterminate (idle, failed, unknown, or detached): do not close; clear any prior transient error.
+        if (entry.attempt || entry.last_error || entry.next_try_at) this.saveTracked(this.cleanTracked(entry));
       } catch (e) {
+        if (!this.canReconcileTracked(entry)) {
+          this.deleteTracked(entry.task_id, entry);
+          continue;
+        }
         const attempt = entry.attempt ?? 0;
         const delay = Math.min(BACKOFF_MS * 2 ** Math.min(attempt, 20), MAX_BACKOFF_MS);
         this.saveTracked({
-          ...entry,
+          ...this.cleanTracked(entry),
           attempt: attempt + 1,
           last_error: message(e),
           next_try_at: new Date(Date.parse(this.now()) + delay).toISOString(),
@@ -324,41 +341,60 @@ export class CardWriter {
     }
     const st = await this.tasks.taskState(r.task_id);
     if (r.kind === "unlabel") {
+      const rawPayload = JSON.parse(r.payload ?? "{}") as Partial<PickPayload> & { move_closed_by?: unknown };
+      const byPick = !rawPayload.move_closed_by;
+      if (byPick && rawPayload.track_status === true && !this.isCurrentPickedGeneration(r.task_id, r.decision_id)) {
+        this.db.transaction(() => {
+          this.deleteTracked(r.task_id, { decision_id: r.decision_id });
+          this.settle(r.id, "skipped", "superseded by a newer generation");
+        }).immediate();
+        return;
+      }
       if (st.state === "labelled") {
         const ids = await this.tasks.needsMkLabelIds(st.task.projectId, { fresh: true });
+        if (byPick && rawPayload.track_status === true && !this.isCurrentPickedGeneration(r.task_id, r.decision_id)) {
+          this.db.transaction(() => {
+            this.deleteTracked(r.task_id, { decision_id: r.decision_id });
+            this.settle(r.id, "skipped", "superseded by a newer generation");
+          }).immediate();
+          return;
+        }
         await this.tasks.setLabels(r.task_id, st.task.labelIds.filter((l) => !ids.includes(l)));
       }
       this.db.prepare("UPDATE cards SET home_unlabelled_at = COALESCE(home_unlabelled_at, ?) WHERE task_id = ?").run(this.now(), r.task_id);
-      // A ruled card's task is done, unless a thread is working on it: that thread closes it at its DONE turn.
-      // Only the unlabel a pick queues counts; one a move retirement or evidence close queues (move_closed_by) is
-      // no completion evidence and leaves the task open. A failed read or a refused close throws, so the write
-      // backs off and retries; a task already closed is left alone. The tasks plugin has no conditional close, so a
-      // thread attached between the read and the close is not protected (a narrow window, accepted).
-      const rawPayload = JSON.parse(r.payload ?? "{}") as Partial<PickPayload> & { move_closed_by?: unknown };
-      const byPick = !rawPayload.move_closed_by;
+      // Prospective picks (track_status: true) move a working task to in_progress and track it until final
+      // completion or all-archived recovery, or close it to done immediately when no work remains, unless
+      // keep_open is set. Legacy picks (without track_status) keep pre-upgrade behavior (close only when no
+      // thread is active, without moving to in_progress or tracking). Non-pick unlabels (move_closed_by) are
+      // never completion evidence and leave the task open. A failed read or refused status update throws so the
+      // write backs off and retries; a task already closed or deleted is left alone.
       if (byPick && st.state !== "deleted" && st.task.status !== "done" && st.task.status !== "canceled") {
         if (rawPayload.track_status === true) {
           if (this.isCurrentPickedGeneration(r.task_id, r.decision_id)) {
             const threads = await this.tasks.listTaskThreads(r.task_id);
             const keepOpen = rawPayload.keep_open === true;
             const work = threads.length === 0
-              ? { state: "completed" as const, workingIds: [] }
+              ? "completed"
               : await evaluateAttachedThreads(threads, this.opts.getThread);
-            if (work.state === "working") {
+            if (!this.isCurrentPickedGeneration(r.task_id, r.decision_id)) {
+              this.db.transaction(() => {
+                this.deleteTracked(r.task_id, { decision_id: r.decision_id });
+                this.settle(r.id, "done", null);
+              }).immediate();
+              return;
+            }
+            if (work === "working") {
               if (st.task.status !== "in_progress") await this.tasks.setStatus(r.task_id, "in_progress");
               this.db.transaction(() => {
-                if (!keepOpen) {
+                if (!keepOpen && this.isCurrentPickedGeneration(r.task_id, r.decision_id)) {
                   this.saveTracked({
                     v: 1,
                     task_id: r.task_id,
                     decision_id: r.decision_id,
                     pick_id: rawPayload.pick_id ?? "",
-                    tracked_at: this.now(),
-                    saw_working: true,
-                    seen_working_threads: work.workingIds,
                   });
                 } else {
-                  this.deleteTracked(r.task_id);
+                  this.deleteTracked(r.task_id, { decision_id: r.decision_id });
                 }
                 this.settle(r.id, "done", null);
               }).immediate();
@@ -366,30 +402,31 @@ export class CardWriter {
             }
             if (keepOpen) {
               this.db.transaction(() => {
-                this.deleteTracked(r.task_id);
+                this.deleteTracked(r.task_id, { decision_id: r.decision_id });
                 this.settle(r.id, "done", null);
               }).immediate();
               return;
             }
-            if (work.state === "completed" || work.state === "archived") {
+            if (work === "completed" || work === "archived") {
               await this.tasks.setStatus(r.task_id, "done");
               this.db.transaction(() => {
-                this.deleteTracked(r.task_id);
+                this.deleteTracked(r.task_id, { decision_id: r.decision_id });
                 this.settle(r.id, "done", null);
               }).immediate();
               return;
             }
-            // Indeterminate attached thread state (e.g. idle or unknown): leave open and track until completion or archive.
+            // Indeterminate attached thread state (e.g. idle, failed, or unknown): leave open and track until completion or archive.
             this.db.transaction(() => {
-              this.saveTracked({
-                v: 1,
-                task_id: r.task_id,
-                decision_id: r.decision_id,
-                pick_id: rawPayload.pick_id ?? "",
-                tracked_at: this.now(),
-                saw_working: false,
-                seen_working_threads: [],
-              });
+              if (this.isCurrentPickedGeneration(r.task_id, r.decision_id)) {
+                this.saveTracked({
+                  v: 1,
+                  task_id: r.task_id,
+                  decision_id: r.decision_id,
+                  pick_id: rawPayload.pick_id ?? "",
+                });
+              } else {
+                this.deleteTracked(r.task_id, { decision_id: r.decision_id });
+              }
               this.settle(r.id, "done", null);
             }).immediate();
             return;
@@ -399,7 +436,7 @@ export class CardWriter {
         }
       }
       this.db.transaction(() => {
-        if (rawPayload.track_status === true) this.deleteTracked(r.task_id);
+        if (rawPayload.track_status === true) this.deleteTracked(r.task_id, { decision_id: r.decision_id });
         this.settle(r.id, "done", null);
       }).immediate();
       return;
