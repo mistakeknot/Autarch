@@ -9,7 +9,7 @@ import { z } from "zod";
 import { readStoredAsk } from "./askbody.js";
 import { ANSWERS_OPTION_ID, OTHER_OPTION_ID, type Service } from "./service.js";
 import { isOwnWordsForm } from "./ownwords.js";
-import type { RelayEvidence } from "./store.js";
+import type { PickRow, RelayEvidence } from "./store.js";
 import { PAYLOAD_MAX_BYTES, RELAY_REASON_MAX, SIGNATURE_MAX_BYTES, verifyRelaySignature, RELAY_IDENTITY, RELAY_NAMESPACE, type VerifyOptions } from "./relaysig.js";
 
 export const SIGNED_AT_MAX_AGE_MS = 10 * 60_000;
@@ -144,23 +144,27 @@ const PayloadSchema = z.object({
 }).strict();
 export type RelayPayload = z.infer<typeof PayloadSchema>;
 
-interface CardRow { task_id: string; card_key: string; state: string | null; root_state: string | null }
+interface CardRow { task_id: string; card_key: string; state: string | null }
+type DecisionRefusal = { ok: false; status: number; error: string; closedCandidate?: CardRow };
 
 /** The one open decision of a card key, or why there is not exactly one. */
-function openDecision(svc: Service, key: string): { ok: true; card: CardRow; d: Record<string, unknown> } | { ok: false; status: number; error: string } {
-  const cards = svc.store.db.prepare("SELECT task_id, card_key, state, root_state FROM cards WHERE card_key = ? AND deleted_at IS NULL").all(key) as CardRow[];
+function openDecision(svc: Service, key: string): { ok: true; card: CardRow; d: Record<string, unknown> } | DecisionRefusal {
+  const cards = svc.store.db.prepare("SELECT task_id, card_key, state FROM cards WHERE card_key = ? AND deleted_at IS NULL").all(key) as CardRow[];
   if (cards.length === 0) return { ok: false, status: 404, error: `no card ${JSON.stringify(key)}` };
   if (cards.length > 1) return { ok: false, status: 409, error: `card key ${JSON.stringify(key)} is not unique` };
   const card = cards[0]!;
   // The same refusals the browser pick makes, from the one place that decides them. The pick repeats them inside its transaction.
   const refusal = svc.cardRefusal(card.task_id, true);
-  if (refusal) return { ok: false, ...refusal };
+  if (refusal) {
+    const closed = refusal.status === 409 && (card.state === "closed" || card.state === "ruled");
+    return { ok: false, ...refusal, ...(closed ? { closedCandidate: card } : {}) };
+  }
   const rows = svc.store.db.prepare(
     `SELECT d.* FROM decisions d WHERE d.source = 'card' AND d.kind = 'decide' AND d.task_id = ? AND d.withdrawn_at IS NULL AND d.resolved_at IS NULL
        AND NOT EXISTS (SELECT 1 FROM decisions r WHERE r.supersedes = d.id)
        AND NOT EXISTS (SELECT 1 FROM picks k WHERE k.decision_id = d.id)`,
   ).all(card.task_id) as Record<string, unknown>[];
-  if (rows.length === 0) return { ok: false, status: 409, error: `card ${key} has no open decision` };
+  if (rows.length === 0) return { ok: false, status: 409, error: `card ${key} has no open decision`, closedCandidate: card };
   if (rows.length > 1) return { ok: false, status: 409, error: `card ${key} has more than one open decision` };
   return { ok: true, card, d: rows[0]! };
 }
@@ -174,11 +178,76 @@ export interface RelayCardView {
   questions: { id: string; prompt: string; options: { id: string; label: string }[]; recommendation?: string }[];
 }
 
-/** What the Mac reads before it signs: the live decision, revision and options of a card. Read-only, and it grants nothing. */
-export function relayCardView(svc: Service, key: string): { ok: true; view: RelayCardView } | { ok: false; status: number; error: string } {
+interface RelayCardClosure {
+  key: string;
+  decision_id: string | null;
+  revision: string | null;
+  channel: "home" | "signed-relay" | "vizier-rule" | "withdrawn" | "superseded" | null;
+  closed_at: string | null;
+  option_id: string | null;
+  option_label: string | null;
+  replacement_key: string | null;
+}
+
+function pickChannel(pick: PickRow): RelayCardClosure["channel"] {
+  if (pick.by === "vizier" && pick.surface === "cli") return "vizier-rule";
+  if (pick.by === "mk" && pick.surface === "claude-code") return "signed-relay";
+  if (pick.by === "mk" && pick.surface === "home") return "home";
+  return null;
+}
+
+function recordedOptionLabel(svc: Service, pick: PickRow): string | null {
+  // The pick's card write contains the label captured at pick time, including virtual answers.
+  const row = svc.store.db.prepare("SELECT payload FROM card_writes WHERE id = ? AND decision_id = ? AND kind = 'comment'")
+    .get(`cw-${pick.decision_id}-comment`, pick.decision_id) as { payload: string | null } | undefined;
+  if (!row?.payload) return null;
+  try {
+    const data = JSON.parse(row.payload) as { option_id?: unknown; option_label?: unknown } | null;
+    return data?.option_id === pick.option_id && typeof data.option_label === "string" ? data.option_label : null;
+  } catch { return null; }
+}
+
+function cardClosure(svc: Service, card: CardRow): RelayCardClosure | undefined {
+  // Never use a pick from a previous generation to answer for this decision.
+  const current = svc.currentGeneration(card.task_id);
+  const d = current?.source === "card" && current.kind === "decide" ? current : undefined;
+  const report: RelayCardClosure = {
+    key: card.card_key, decision_id: d?.id ?? null, revision: d?.revision ?? null,
+    channel: null, closed_at: d?.resolved_at ?? null, option_id: null, option_label: null, replacement_key: null,
+  };
+  if (d) {
+    const replacement = svc.store.db.prepare(`SELECT r.filed_at, c.card_key FROM decisions r
+      LEFT JOIN cards c ON c.task_id = r.task_id WHERE r.supersedes = ?`).get(d.id) as
+      { filed_at: string; card_key: string | null } | undefined;
+    if (replacement) return { ...report, channel: "superseded", closed_at: replacement.filed_at, replacement_key: replacement.card_key };
+    if (d.withdrawn_at) return { ...report, channel: "withdrawn", closed_at: d.withdrawn_at };
+    const pick = svc.store.pick(d.id);
+    if (pick) {
+      const ask = d.revision === pick.revision ? readStoredAsk(d.body_json, "card") : null;
+      return {
+        ...report, revision: pick.revision, channel: pickChannel(pick), closed_at: pick.picked_at, option_id: pick.option_id,
+        option_label: recordedOptionLabel(svc, pick) ?? ask?.options?.find((o) => o.id === pick.option_id)?.label ?? null,
+      };
+    }
+  }
+  if (report.closed_at || card.state === "closed" || card.state === "ruled") return report;
+}
+
+type RelayCardResult = { ok: true; view: RelayCardView } | { ok: false; status: number; error: string; closure?: RelayCardClosure };
+
+/** Read the live signing view or recorded closure in a single read snapshot. */
+export function relayCardView(svc: Service, key: string): RelayCardResult {
   if (!svc.ready()) return { ok: false, status: 503, error: "home is not ready" };
+  return svc.store.db.transaction(() => readRelayCard(svc, key))();
+}
+
+function readRelayCard(svc: Service, key: string): RelayCardResult {
   const found = openDecision(svc, key);
-  if (!found.ok) return found;
+  if (!found.ok) {
+    const { status, error, closedCandidate } = found;
+    const closure = closedCandidate && cardClosure(svc, closedCandidate);
+    return { ok: false, status, error, ...(closure ? { closure } : {}) };
+  }
   const ask = readStoredAsk(String(found.d.body_json), "card");
   if (!ask) return { ok: false, status: 409, error: `card ${key} has an unreadable ask` };
   return {
