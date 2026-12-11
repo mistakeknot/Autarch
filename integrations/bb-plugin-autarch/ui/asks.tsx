@@ -13,11 +13,11 @@ import { clickStarted, paintDone } from "./clicktiming.js";
 import { splitCommands, type CommandRole } from "./commandtext.js";
 import { CommandBlock } from "./copy.js";
 import { glance, GlanceBlock } from "./glance.js";
-import { GH_REF_SRC, refNodes, URL_SRC } from "./links.js";
+import { GH_REF_SRC, LinkOut, refNodes, URL_SRC } from "./links.js";
 import { DocLink } from "./docreader.js";
 import { HoldEndLine } from "./holdendline.js";
 import type { HoldEnd } from "../holdend.js";
-import type { Question } from "../model.js";
+import type { Ask, Question } from "../model.js";
 import { freeOwnWordsId } from "../ownwords.js";
 import { MultiPick } from "./multipick.js";
 import { UnreadableCard, unreadableLabel } from "./unreadable.js";
@@ -120,7 +120,7 @@ export type OwedAsk = {
   held?: { reason: string; by: string; at: string; end?: HoldEnd | null } | null;
   /** Set while mk has set the card aside for later: it stays open and unruled, in the Later group, outside the Waiting count. */
   later?: { at: string; by: string } | null;
-  ask: { question: string; recommendation?: string; options: Option[]; questions?: Question[]; evidence?: Evidence[]; group?: MergeGroup };
+  ask: { question: string; recommendation?: string; options: Option[]; questions?: Question[]; evidence?: Evidence[]; group?: MergeGroup; pr_target?: Ask["pr_target"] };
   pick_targets?: Record<string, PickPresentation>;
   /** The stored ask could not be read: `ask` is then empty, and the card is shown marked with nothing to answer. */
   unreadable?: boolean;
@@ -350,6 +350,7 @@ function ReadableAskCard({ ask, onPick, onOpen, nowMs, onNote, onLater, unbound 
   const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
   const suggested = dismissedSuggestion === suggestionIdentity ? null : preselected;
   const secret = ask.secret;
+  const pr = ask.ask.pr_target;
   const allowFreeText = !ask.secret_unavailable && !secret;
   const [failure, setFailure] = useState<string | null>(null);
   const [laterError, setLaterError] = useState<string | null>(null);
@@ -385,6 +386,12 @@ function ReadableAskCard({ ask, onPick, onOpen, nowMs, onNote, onLater, unbound 
       </p>
       {glanceOf ? <GlanceBlock g={glanceOf} /> : null}
       <QuestionText text={ask.ask.question} />
+      {pr ? (
+        <p className="mt-2 text-xs text-muted-foreground">
+          <LinkOut href={`https://github.com/${pr.repo}/pull/${pr.number}`}>{pr.repo}#{pr.number}</LinkOut>
+          {" · Filed head "}<code className="[overflow-wrap:anywhere]">{pr.head}</code>
+        </p>
+      ) : null}
       {ask.secret_unavailable ? <p className="mt-4 text-xs leading-relaxed text-muted-foreground">Text entry unavailable: could not check this card for a secret request</p> : null}
       {secret ? <SecretSection key={JSON.stringify(secret)} metadata={secret} /> : null}
       <EvidenceBlock items={ask.ask.evidence} />

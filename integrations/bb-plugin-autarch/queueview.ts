@@ -7,6 +7,7 @@ import { ROUTING_PREFIX, type Hold, type Service } from "./service.js";
 import { OPEN_STATUSES } from "./tasks.js";
 import { owedAsk, readAsk, UNREADABLE_ASK } from "./askbody.js";
 import type { Asks } from "./asks.js";
+import type { Ask } from "./model.js";
 
 /**
  * Q3 (pending mk): the Blocks count is direct refs only, so a card that blocks a card that blocks
@@ -85,7 +86,7 @@ export interface QueueRow {
   thread: string | null;
   pinned: boolean;
   /** Present only on an open generation: the ask, as stored. */
-  ask: { question: string; recommendation?: string; options: { id: string; label: string; kind: string; reversible?: boolean; instruction?: string }[] } | null;
+  ask: { question: string; recommendation?: string; options: { id: string; label: string; kind: string; reversible?: boolean; instruction?: string }[]; pr_target?: Ask["pr_target"] } | null;
   /** The stored ask body could not be read: shown marked, with no answer buttons (bead mk-j5ipa.14). `ask` is then the empty placeholder. */
   unreadable?: boolean;
   revision: string | null;
@@ -165,7 +166,12 @@ export function buildQueue(svc: Service, asks: Asks, opts: { thread?: string } =
       created_at: c?.created_at ?? d.filed_at,
       thread: c?.asking_thread ?? (d.thread || null),
       pinned: pinnedBy(refs, c?.asking_thread ?? (d.thread || null)),
-      ask: ask ? { question: ask.question, ...(ask.recommendation ? { recommendation: ask.recommendation } : {}), options: ask.options as never } : UNREADABLE_ASK,
+      ask: ask ? {
+        question: ask.question,
+        ...(ask.recommendation ? { recommendation: ask.recommendation } : {}),
+        options: ask.options as never,
+        ...(ask.pr_target ? { pr_target: ask.pr_target } : {}),
+      } : UNREADABLE_ASK,
       pick_targets: svc.pickTargetPresentation(d.id),
       ...svc.secretReadModel(d.task_id, d.card_fp),
       ...svc.cujgelReadModel(d.id),

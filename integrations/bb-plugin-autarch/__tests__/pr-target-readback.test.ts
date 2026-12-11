@@ -6,6 +6,7 @@ import { cardFingerprint, parseCard, toV1 } from "../cards.js";
 import { Catchup } from "../catchup.js";
 import { homeCli } from "../cli.js";
 import { identity, normalizedJson, revision } from "../model.js";
+import { buildQueue } from "../queueview.js";
 import { cleanupEnvs, rig, T1 } from "./card-rig.js";
 
 afterEach(cleanupEnvs);
@@ -116,6 +117,10 @@ it.each(["flag-only", "flag-and-typed", "typed-only", "old-card"])(
     const bound = name.startsWith("flag-") ? target : undefined;
     expect(view.pr_target).toEqual(bound);
     expect(ask.pr_target).toEqual(bound);
+    const queue = buildQueue(r.svc, new Asks(r.svc));
+    const card = queue.rows.find(entry => entry.task_id === task.id);
+    expect(card?.ask).toBeDefined();
+    expect(card?.ask?.pr_target).toEqual(bound);
     expect(ask.options?.map(o => [o.id, o.kind, o.label, o.expected_outcome])).toEqual([
       ["a", "ruling-only", "A", name.endsWith("typed") || name === "typed-only" ? outcome : undefined],
       ["b", "ruling-only", "B", undefined],
