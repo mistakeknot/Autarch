@@ -397,13 +397,15 @@ export function homeCli(p: HomeCliParts) {
       }),
 
       "relay-card": cliCommand({
-        summary: "Read a card's live decision, revision and options for a signed relay pick (read-only; grants nothing)",
+        summary: "Read a card's live decision or its recorded closure (read-only; grants nothing)",
         positionals: [{ name: "key", description: "The card key, for example ABC-123.", required: true }],
         run({ positionals }) {
           let r;
           // The store may still be opening (the service is a lazy view of it): that is "not ready" (exit 3), never an uncaught throw.
           try { r = relayCardView(svc, positionals.key); } catch { return err(3, "home is not ready; nothing was read, try again shortly"); }
-          return r.ok ? out(r.view) : err(exitFor(r.status), r.error);
+          if (r.ok) return out(r.view);
+          const failure = err(exitFor(r.status), r.error);
+          return r.closure ? { ...failure, stdout: JSON.stringify(r.closure) } : failure;
         },
       }),
 

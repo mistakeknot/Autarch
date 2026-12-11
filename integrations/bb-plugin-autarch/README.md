@@ -38,6 +38,14 @@ Rollback needs no manual dedup reset: older writers append above the watermark.
 ## Signed relay picks
 
 `bb home relay-card KEY` reads a card's live decision, revision and options (read-only).
+For a closed card it exits 5 and writes a JSON report to stdout alongside the existing
+stderr diagnostic. The report includes `key`, `decision_id`, `revision`, `channel`,
+`closed_at`, `option_id`, `option_label` and `replacement_key`. The channel is `home`
+(mk on Home), `signed-relay`, `vizier-rule`, `withdrawn` or `superseded`. Unavailable
+fields are `null`. Other refusals can also exit 5, so check for a report before reading
+its fields. To check a pinned selection, require a recorded pick channel and compare
+the key, decision ID, revision and option ID with the pinned values.
+
 `bb home relay-pick --request-stdin` records a pick that was signed on the operator's own
 machine with an OpenSSH key (`ssh-keygen -Y sign`, namespace `citadel-pick`); the signature,
 not the calling thread, is the authority. The request is `{payload_b64, signature_b64}`.
