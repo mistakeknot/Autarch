@@ -1,9 +1,10 @@
 import { z } from "zod";
 
-/** Browser-safe RPC input contract. Original identities only; never a latest-generation lookup. */
+/** Browser-safe RPC input contract for immutable pick evidence. */
 export const PickActionQuerySchema = z.union([
   z.object({ pick_id: z.string().min(1) }).strict(),
-  z.object({ decision_id: z.string().min(1), generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict(),
+  z.object({ decision_id: z.string().min(1), generation: z.union([z.number().int().positive().max(Number.MAX_SAFE_INTEGER), z.literal("latest")]) }).strict(),
+  z.object({ card_key: z.string().min(1) }).strict(),
 ]);
 export type PickActionQuery = z.infer<typeof PickActionQuerySchema>;
 

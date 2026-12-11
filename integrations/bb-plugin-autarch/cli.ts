@@ -94,19 +94,21 @@ export function homeCli(p: HomeCliParts) {
       "pick-action": cliCommand({
         summary: verbSummary("pickAction"),
         options: {
-          pick: { type: "string", description: "Original pick identifier (exclusive of decision/generation)." },
-          decision: { type: "string", description: "Original decision identifier; requires generation." },
-          generation: { type: "string", description: "Exact positive generation." },
+          pick: { type: "string", description: "Original pick identifier." },
+          card: { type: "string", description: "Card key; reads its latest generation." },
+          decision: { type: "string", description: "Decision identifier; requires --generation." },
+          generation: { type: "string", description: "Exact positive generation or latest." },
           json: { type: "boolean", description: "Print full JSON evidence and owner words." },
         },
         run({ options }) {
-          if (options.generation !== undefined && !/^[1-9][0-9]*$/.test(options.generation)) return err(2, "generation must be an exact positive integer");
+          if (options.generation !== undefined && options.generation !== "latest" && !/^[1-9][0-9]*$/.test(options.generation)) return err(2, "generation must be an exact positive integer or latest");
           const query = homeMethods.pickAction.input.safeParse({
             ...(options.pick !== undefined ? { pick_id: options.pick } : {}),
+            ...(options.card !== undefined ? { card_key: options.card } : {}),
             ...(options.decision !== undefined ? { decision_id: options.decision } : {}),
-            ...(options.generation !== undefined ? { generation: Number(options.generation) } : {}),
+            ...(options.generation !== undefined ? { generation: options.generation === "latest" ? "latest" : Number(options.generation) } : {}),
           });
-          if (!query.success) return err(2, "use --pick OR --decision with --generation");
+          if (!query.success) return err(2, "use --pick, --card, or --decision with --generation");
           try {
             const view = svc.readPickAction(query.data);
             if (!view.ok) return { exitCode: view.kind === "invalid-query" ? 2 : 1, ...(options.json ? { stdout: JSON.stringify(view) } : {}), stderr: `${view.error}\n` };

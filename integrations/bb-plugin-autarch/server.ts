@@ -593,7 +593,7 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
     pilotMetrics(_: null) { return { metrics: need().svc.store.pilotMetrics() }; },
     pickAction(input: import("./pickreadback.js").PickActionQuery) {
       const query = homeMethods.pickAction.input.safeParse(input);
-      if (!query.success) return { ok: false, kind: "invalid-query", status: 400, error: "original pick or exact decision/generation required", ordinary_continuation: false };
+      if (!query.success) return { ok: false, kind: "invalid-query", status: 400, error: "pick_id, card_key, or decision_id with generation required", ordinary_continuation: false };
       try { return need().svc.readPickAction(query.data); }
       catch { return { ok: false, kind: "unavailable", status: 503, error: "pick action service unavailable", ordinary_continuation: false }; }
     },

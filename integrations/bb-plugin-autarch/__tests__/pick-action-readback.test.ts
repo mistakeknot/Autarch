@@ -21,25 +21,25 @@ import { evaluatePick } from "../pickhandler.js";
 
 const databases: Database.Database[] = [];
 afterEach(() => { vi.restoreAllMocks(); for (const db of databases.splice(0)) db.close(); });
-function fixture(participating = true, capture = true, optionId = "a", mode: "shadow" | "live" = "shadow") {
+function fixture(participating = true, capture = true, optionId = "a", mode: "shadow" | "live" = "shadow", id = "original") {
   const db = new Database(":memory:"); databases.push(db);
   const now = () => "2026-01-01T00:00:00.000Z";
   const store = new Store(db, { now });
   const svc = new Service({ store, now, projects: async () => [], env: {} });
-  db.prepare("INSERT INTO cards(task_id, title, state) VALUES ('task', 'Original card', 'open')").run();
+  db.prepare("INSERT INTO cards(task_id, card_key, title, state) VALUES ('task', 'TEST-1', 'Original card', 'open')").run();
   const on_pick = { schema: 1, target_thread: "thr_target", reversible: true, subject: { kind: "none" }, ruling: { bead: null, under: [] } };
-  store.insertDecision(decision({ id: "original", source: "card", task_id: "task", generation: 1, card_fp: "frozen-fingerprint", thread: "asker",
+  store.insertDecision(decision({ id, source: "card", task_id: "task", generation: 1, card_fp: "frozen-fingerprint", thread: "asker",
     body_json: JSON.stringify({ v: 1, kind: "decide", project: "autarch", project_root: "/workspace/project", asker: "thread", thread: "asker", question: "Frozen question?", subject: "Choice", recommendation: "a", options: [
       { id: "a", label: "Blue", kind: "instruction", instruction: "Use blue.", ...(participating ? { on_pick } : {}) },
       { id: "b", label: "Wait", kind: "ruling-only" },
     ] }) }));
-  store.recordEvent("on-pick-targets", "original", { asker: { project_id: "project" }, targets: { a: { schema: 1, thread_id: "thr_target", title: "Frozen target", project_id: "project", project_name: "Project", archived: false, deleted: false, observed_at: now() } } });
-  store.recordPick({ ...pickOf("original", { pick_id: "original-pick", option_id: optionId, reason: "日本語\u0007".repeat(2000) }),
-    ...(mode === "live" ? { capture: () => { capturePick(store, "original", "live", now()); } } : {}) }, mode === "live" ? [] : [
-    { id: "ordinary", kind: "wake", recipient: "asker", op: "wake:original:original-pick", payload: "ordinary continuation" },
+  store.recordEvent("on-pick-targets", id, { asker: { project_id: "project" }, targets: { a: { schema: 1, thread_id: "thr_target", title: "Frozen target", project_id: "project", project_name: "Project", archived: false, deleted: false, observed_at: now() } } });
+  store.recordPick({ ...pickOf(id, { pick_id: "original-pick", option_id: optionId, reason: "日本語\u0007".repeat(2000) }),
+    ...(mode === "live" ? { capture: () => { capturePick(store, id, "live", now()); } } : {}) }, mode === "live" ? [] : [
+    { id: "ordinary", kind: "wake", recipient: "asker", op: `wake:${id}:original-pick`, payload: "ordinary continuation" },
   ]);
-  parseStoredCardAsk(JSON.parse(String(store.decision("original")!.body_json)));
-  if (capture && participating && mode === "shadow") capturePick(store, "original", "shadow", now());
+  parseStoredCardAsk(JSON.parse(String(store.decision(id)!.body_json)));
+  if (capture && participating && mode === "shadow") capturePick(store, id, "shadow", now());
   return { db, svc, store };
 }
 
@@ -74,6 +74,7 @@ it("missing participating capture is unavailable but ordinary wake proves manual
 
 it.each([
   ["identity-conflict", "immutable identity conflict", "UPDATE pick_actions SET card_fp = 'different-card'"],
+  ["identity-conflict", "immutable identity conflict", "UPDATE pick_actions SET revision = 'different-revision'"],
   ["declaration-conflict", "immutable declaration/text conflict", "UPDATE pick_actions SET relay_sha256 = 'different-hash'"],
 ] as const)("classifies %s in history while preserving ordinary readback", (reason, error, corruptSnapshot) => {
   const { svc, db } = fixture();
@@ -82,6 +83,7 @@ it.each([
   expect(svc.readPickAction({ pick_id: "original-pick" })).toEqual({
     ok: false, kind: "unavailable", status: 503, error, ordinary_continuation: true,
   });
+  expect(svc.readPickAction({ card_key: "TEST-1" })).toEqual(svc.readPickAction({ pick_id: "original-pick" }));
   expect(svc.pickActionSummaries()).toMatchObject([{ status: "data unavailable", unavailable_reason: reason }]);
 });
 
@@ -165,6 +167,7 @@ it("actual CLI serializes exact queries, exposes text/full JSON and rejects ambi
   expect(JSON.parse(result.stdout!)).toEqual(svc.readPickAction({ pick_id: "original-pick" }));
   expect(await cli.run(["pick-action", "--decision", "original", "--generation", "1", "--json"], {})).toEqual(result);
   for (const args of [[], ["--pick", "original-pick", "--generation", "1"], ["--pick", "original-pick", "--decision", "original"],
+    ["--pick", "original-pick", "--card", "TEST-1"], ["--card", "TEST-1", "--generation", "1"], ["--card", "TEST-1", "--decision", "original"],
     ["--decision", "original"], ["--generation", "1"], ...["0", "-1", "1.5", "NaN", "1e0", "9007199254740992"].map(n => ["--decision", "original", "--generation", n])]) {
     expect((await cli.run(["pick-action", ...args], {})).exitCode, JSON.stringify(args)).toBe(2);
   }
@@ -175,11 +178,63 @@ it("actual CLI serializes exact queries, exposes text/full JSON and rejects ambi
   expect(db.prepare("SELECT total_changes() AS n").get()).toEqual(before);
 });
 
-it("RPC contract validates exact generation queries before handler access", () => {
+it("RPC contract validates exclusive selectors before handler access", () => {
   expect(homeMethods.pickAction.input.safeParse({ decision_id: "original", generation: 1 }).success).toBe(true);
-  for (const query of [{}, { pick_id: "p", generation: 1 }, { decision_id: "d" }, { decision_id: "d", generation: 0 }, { pick_id: "p", decision_id: "d", generation: 1 }]) {
+  expect(homeMethods.pickAction.input.safeParse({ decision_id: "original", generation: "latest" }).success).toBe(true);
+  expect(homeMethods.pickAction.input.safeParse({ card_key: "TEST-1" }).success).toBe(true);
+  for (const query of [{}, { pick_id: "p", generation: 1 }, { decision_id: "d" }, { decision_id: "d", generation: 0 },
+    { pick_id: "p", decision_id: "d", generation: 1 }, { card_key: "TEST-1", generation: "latest" }, { card_key: "", pick_id: "p" }]) {
     expect(homeMethods.pickAction.input.safeParse(query).success).toBe(false);
   }
+});
+
+it("CLI reads an ordinary Home pick by card identity and exact original generation", async () => {
+  const { svc, db } = fixture(false, false, "a", "shadow", "card-task-g1");
+  const cli = homeCli({ svc, asks: new Asks(svc), catchup: new Catchup(svc, new Delegation(svc)), isVizier: () => false,
+    rule: () => ({ ok: false, status: 400, error: "unused" }) });
+  const before = db.prepare("SELECT total_changes() AS n").get();
+  const result = await cli.run(["pick-action", "--decision", "card-task", "--generation", "1", "--json"], {});
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout!)).toMatchObject({ kind: "no-action", decision_id: "card-task-g1", generation: 1, ordinary_continuation: true });
+  expect(await cli.run(["pick-action", "--decision", "card-task-g1", "--generation", "1", "--json"], {})).toEqual(result);
+  expect(db.prepare("SELECT total_changes() AS n").get()).toEqual(before);
+});
+
+it("CLI latest selectors use the newest generation even when its evidence is missing or incomplete", async () => {
+  const { svc, db, store } = fixture(true, true, "a", "shadow", "card-task-g1");
+  const cli = homeCli({ svc, asks: new Asks(svc), catchup: new Catchup(svc, new Delegation(svc)), isVizier: () => false,
+    rule: () => ({ ok: false, status: 400, error: "unused" }) });
+  const body_json = String(store.decision("card-task-g1")!.body_json);
+  store.insertDecision(decision({ id: "card-task-g2", source: "card", task_id: "task", generation: 2, card_fp: "second-fingerprint", body_json }));
+  const read = (...options: string[]) => cli.run(["pick-action", ...options, "--json"], {});
+  const byLatest = [["--card", "TEST-1"], ["--decision", "card-task", "--generation", "latest"],
+    ["--decision", "card-task-g1", "--generation", "latest"]];
+  const before = db.prepare("SELECT total_changes() AS n").get();
+  for (const options of [...byLatest, ["--decision", "card-task-g1", "--generation", "2"], ["--card", "TEST-2"]]) {
+    const result = await read(...options);
+    expect(result.exitCode, JSON.stringify(options)).toBe(1);
+    expect(JSON.parse(result.stdout!)).toMatchObject({ kind: "unavailable", status: 503, ordinary_continuation: false });
+  }
+  expect((await read("--decision", "card-task", "--generation", "1")).exitCode).toBe(0);
+  expect(db.prepare("SELECT total_changes() AS n").get()).toEqual(before);
+
+  store.recordPick(pickOf("card-task-g2", { pick_id: "second-pick" }), []);
+  const incomplete = await read("--decision", "card-task-g2", "--generation", "2");
+  expect(incomplete.exitCode).toBe(1);
+  expect(JSON.parse(incomplete.stdout!)).toMatchObject({ kind: "unavailable", error: expect.stringContaining("participating capture unavailable") });
+  for (const options of byLatest) expect(await read(...options)).toEqual(incomplete);
+
+  capturePick(store, "card-task-g2", "shadow", "2026-01-01T00:00:00.000Z");
+  const latest = await read("--decision", "card-task-g2", "--generation", "2");
+  expect(latest.exitCode, latest.stderr).toBe(0);
+  expect(JSON.parse(latest.stdout!)).toMatchObject({ kind: "action", facts: { decision_id: "card-task-g2", generation: 2 } });
+  for (const options of byLatest) expect(await read(...options)).toEqual(latest);
+
+  db.prepare("INSERT INTO cards(task_id, card_key, title) VALUES ('other-task', 'TEST-1', 'Other card')").run();
+  const ambiguous = await read("--card", "TEST-1");
+  expect(ambiguous.exitCode).toBe(1);
+  expect(JSON.parse(ambiguous.stdout!)).toMatchObject({ kind: "unavailable", status: 503, ordinary_continuation: false });
+  expect(await read("--decision", "card-task", "--generation", "latest")).toEqual(latest);
 });
 
 it("current card title and closure cannot replace frozen target presentation or remove readback", () => {
@@ -254,6 +309,8 @@ it("actual registered server RPC and CLI read the Store without writes, sends, c
     const view = await home.handlers.pickAction({ pick_id: "original-pick" });
     expect(view).toMatchObject({ kind: "action", facts: { target: { title: "Frozen target" } }, live_delivery_available: false });
     expect(await home.handlers.pickAction({ decision_id: "original", generation: 1 })).toEqual(view);
+    expect(await home.handlers.pickAction({ decision_id: "original", generation: "latest" })).toEqual(view);
+    expect(await home.handlers.pickAction({ card_key: "TEST-1" })).toEqual(view);
     expect(rpcContract).toHaveProperty("pickAction");
     const result = await cli!.run(["pick-action", "--pick", "original-pick", "--json"], {});
     expect(result.exitCode).toBe(0);
