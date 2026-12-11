@@ -122,7 +122,7 @@ export type CliMapping = { verb: string; summary: string } | { rpcOnly: string }
 export const homeCliMap = {
   pilotMetrics: { rpcOnly: "read-only pilot pick observations from the plugin store for reports" },
   quotaGovernor: { rpcOnly: "read-only quota governor status for Citadel" },
-  pickAction: { verb: "pick-action", summary: "Read the original pick action and delivery evidence for one exact generation" },
+  pickAction: { verb: "pick-action", summary: "Read pick action and delivery evidence for an original pick or a card generation" },
   evidenceImage: { rpcOnly: "read-only local evidence image by content hash" },
   listAsks: { verb: "list", summary: "List the asks waiting for a ruling" },
   stats: { verb: "stats", summary: "Picks, delegation and filing counts over a window" },

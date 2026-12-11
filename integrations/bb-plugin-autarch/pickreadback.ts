@@ -39,7 +39,7 @@ export interface PickReadSources {
 export type PickActionView = ReturnType<typeof readPickAction>;
 export function readPickAction(sources: PickReadSources, input: PickActionQuery, onUnavailableReason?: (reason: PickActionUnavailableReason) => void) {
   const query = PickActionQuerySchema.safeParse(input);
-  if (!query.success) return { ok: false as const, kind: "invalid-query" as const, status: 400, error: "use original pick_id OR decision_id with exact positive generation", ordinary_continuation: false };
+  if (!query.success) return { ok: false as const, kind: "invalid-query" as const, status: 400, error: "pick_id, card_key, or decision_id with generation required", ordinary_continuation: false };
   let ordinary = false;
   let view: ReturnType<typeof readSnapshot>;
   try { view = sources.store.db.transaction(() => readSnapshot(sources, query.data, value => { ordinary = value; })).deferred(); }
@@ -55,13 +55,46 @@ export function readPickAction(sources: PickReadSources, input: PickActionQuery,
 function unavailable(error: string, ordinary_continuation = false, unavailableReason?: PickActionUnavailableReason) {
   return { ok: false as const, kind: "unavailable" as const, status: 503, error, ordinary_continuation, unavailableReason };
 }
+function resolveDecision(store: Store, query: Exclude<PickActionQuery, { pick_id: string }>) {
+  const db = store.db;
+  let taskId: string;
+  if ("card_key" in query) {
+    const cards = db.prepare("SELECT task_id FROM cards WHERE card_key = ? LIMIT 2").all(query.card_key) as { task_id: string }[];
+    if (cards.length !== 1) return undefined;
+    taskId = cards[0]!.task_id;
+  } else {
+    const original = store.decision(query.decision_id);
+    if (original && query.generation !== "latest") return original;
+    if (original) {
+      if (original.source !== "card" || typeof original.task_id !== "string") return undefined;
+      taskId = original.task_id;
+    } else {
+      // Card decision rows carry a generation suffix. The unsuffixed identity
+      // names the card, while a stored decision ID pins an exact numeric lookup.
+      if (!query.decision_id.startsWith("card-")) return undefined;
+      taskId = query.decision_id.slice("card-".length);
+    }
+    if (query.generation !== "latest") {
+      return db.prepare("SELECT * FROM decisions WHERE task_id = ? AND source = 'card' AND generation = ?")
+        .get(taskId, query.generation) as ReturnType<Store["decision"]>;
+    }
+  }
+  // Resolve the generation before looking up its pick, including when it has no pick yet.
+  return db.prepare("SELECT * FROM decisions WHERE task_id = ? AND source = 'card' AND generation > 0 ORDER BY generation DESC LIMIT 1")
+    .get(taskId) as ReturnType<Store["decision"]>;
+}
 function readSnapshot(s: PickReadSources, query: PickActionQuery, routing: (ordinary: boolean) => void) {
   const { store } = s;
   const db = store.db;
-  const pick = "pick_id" in query ? store.pickByPickId(query.pick_id) : store.pick(query.decision_id);
-  const id = "decision_id" in query ? query.decision_id : pick?.decision_id;
-  const d = id ? store.decision(id) : undefined;
-  if (!d || !pick || ("generation" in query && d.generation !== query.generation)) return unavailable("original pick/generation unavailable");
+  const originalPick = "pick_id" in query ? store.pickByPickId(query.pick_id) : undefined;
+  const d = "pick_id" in query
+    ? originalPick && store.decision(originalPick.decision_id)
+    : resolveDecision(store, query);
+  if (!d || typeof d.id !== "string" || ("generation" in query && query.generation !== "latest" && d.generation !== query.generation)) {
+    return unavailable("original pick/generation unavailable");
+  }
+  const pick = originalPick ?? store.pick(d.id);
+  if (!pick) return unavailable("original pick/generation unavailable");
   const action = db.prepare("SELECT * FROM pick_actions WHERE pick_id = ? AND decision_id = ?").get(pick.pick_id, pick.decision_id) as PickActionRow | undefined;
   const work = store.obligationsFor(pick.decision_id);
   // The ordinary wake is inserted in the pick transaction. Its declared operation is evidence of routing,
