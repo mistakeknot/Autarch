@@ -71,7 +71,7 @@ export class FakeTasks implements PluginsLike {
   comments: FakeComment[] = [];
   calls: RpcCall[] = [];
   /** Threads attached to tasks, as listTaskThreads reports them. */
-  threads: { taskId: string; liveStatus: string }[] = [];
+  threads: { taskId: string; threadId?: string; liveStatus: string; archivedAt?: string | number | null }[] = [];
   /** Fail the nth (1-based) call of a method, counted across the fake's lifetime. */
   failures: { method: string; nth: number; error: Error }[] = [];
   /** Replace a method's raw output, to exercise response validation. */

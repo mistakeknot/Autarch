@@ -1,6 +1,6 @@
 // Shared fixture for the Task 2.5 card tests: a fake tasks plugin, a poller and a card writer over one temp store.
 import assert from "node:assert/strict";
-import { CardWriter } from "../cardwrites.js";
+import { CardWriter, type CardWriterOptions } from "../cardwrites.js";
 import { Queue } from "../queue.js";
 import { Service, type ServiceDeps } from "../service.js";
 import { TasksClient } from "../tasks.js";
@@ -53,7 +53,7 @@ function desc(env: Env, o: CardOpts = {}): string {
   return lines.join("\n") + "\n";
 }
 
-export function rig(opts: { projectName?: string; projects?: string[]; svc?: Partial<ServiceDeps> } = {}) {
+export function rig(opts: { projectName?: string; projects?: string[]; svc?: Partial<ServiceDeps>; getThread?: CardWriterOptions["getThread"]; reconcileBatch?: number; reconcileRevisitMs?: number } = {}) {
   const env = makeEnv(opts.projects ?? ["Autarch"]);
   envs.push(env);
   const fake = new FakeTasks();
@@ -63,7 +63,11 @@ export function rig(opts: { projectName?: string; projects?: string[]; svc?: Par
   const published = { n: 0 };
   const build = () => {
     const svc: Service = env.open({ tasks: () => tasks, ...opts.svc });
-    const writer = new CardWriter(svc.store.db, tasks, env.now);
+    const writer = new CardWriter(svc.store.db, tasks, env.now, {
+      ...(opts.getThread ? { getThread: opts.getThread } : {}),
+      ...(opts.reconcileBatch !== undefined ? { reconcileBatch: opts.reconcileBatch } : {}),
+      ...(opts.reconcileRevisitMs !== undefined ? { reconcileRevisitMs: opts.reconcileRevisitMs } : {}),
+    });
     const q = new Queue({ service: svc, tasks, writer, publish: () => void published.n++ });
     return { svc, writer, q, dele: verifiedDelegation(svc) };
   };

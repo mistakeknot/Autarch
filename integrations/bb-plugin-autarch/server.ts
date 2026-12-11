@@ -350,7 +350,10 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
     entry.content?.some(block => block.type === "text" && /^\[followthrough [a-f0-9]{64}\] Advisory:/.test(block.text ?? "")) ?? false;
   bb.events.on("message.dispatched", ({ entry }) => guard("message.dispatched", () => isReminderEntry(entry) ? undefined : parts?.loop.onQueueEvent({ type: "dispatched", id: entry.id })));
   bb.events.on("message.cancelled", ({ entry }) => guard("message.cancelled", () => isReminderEntry(entry) ? undefined : parts?.loop.onQueueEvent({ type: "cancelled", id: entry.id })));
-  bb.events.on("thread.archived", ({ thread }) => guard("thread.archived", () => parts?.loop.onThreadGone(thread.id)));
+  bb.events.on("thread.archived", ({ thread }) => guard("thread.archived", () => {
+    parts?.loop.onThreadGone(thread.id);
+    return queueRef?.onThreadArchived(thread.id);
+  }));
   bb.events.on("thread.deleted", ({ thread }) => guard("thread.deleted", () => parts?.loop.onThreadGone(thread.id)));
   bb.events.on("turn.failed", (e) => guard("turn.failed", () => parts?.catchup.recordTurnFailed(e.threadId, e.requestId)));
 
@@ -480,7 +483,7 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
       const queue = (queueRef = new Queue({
         service: parts.svc,
         tasks,
-        writer: new CardWriter(parts.svc.store.db, tasks, () => parts!.svc.time()),
+        writer: new CardWriter(parts.svc.store.db, tasks, () => parts!.svc.time(), { getThread: getThreadRow }),
         receiptLog: receiptLogPath(),
         publish: () => {
           parts?.caches.invalidate();

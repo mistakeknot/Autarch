@@ -33,6 +33,7 @@ type Option struct {
 	Label           string          `json:"label"`
 	Kind            string          `json:"kind,omitempty"`
 	Reversible      bool            `json:"reversible,omitempty"`
+	KeepOpen        bool            `json:"keep_open,omitempty"`
 	Instruction     string          `json:"instruction,omitempty"`
 	Approval        *Approval       `json:"approval,omitempty"`
 }
@@ -101,6 +102,7 @@ type Ask struct {
 	// A filing or update that changes only evidence is a no-op, like Urgency.
 	Evidence EvidenceList `json:"evidence,omitempty"`
 	Group    *Group       `json:"group,omitempty"` // display only, excluded from canonical hashes
+	KeepOpen bool         `json:"keep_open,omitempty"`
 }
 
 const (
@@ -167,6 +169,9 @@ func parseAskSource(data []byte, requireStopped, cardSource bool) (Ask, error) {
 				if k != "stopped" {
 					return Ask{}, fmt.Errorf("invalid ask field %q", k)
 				}
+			}
+			if strings.EqualFold(k, "keep_open") && k != "keep_open" {
+				return Ask{}, fmt.Errorf("invalid ask field %q", k)
 			}
 			if strings.EqualFold(k, "group") {
 				if k != "group" {
@@ -915,6 +920,9 @@ type canonValue = any
 // declarations before hashing; violated internal invariants must not erase them.
 func optionNode(o Option) map[string]any {
 	m := map[string]any{"id": o.ID, "label": o.Label, "kind": o.Kind, "instruction": o.Instruction, "reversible": o.Reversible}
+	if o.KeepOpen {
+		m["keep_open"] = true
+	}
 	if o.Approval != nil {
 		m["approval"] = map[string]any{"kind": o.Approval.Kind, "target": o.Approval.Target,
 			"identity": o.Approval.Identity, "ttl": o.Approval.TTL}
@@ -988,6 +996,9 @@ func bodyNode(a Ask) map[string]any {
 		"recommendation": a.Recommendation, "supersedes": a.Supersedes, "mention_of": a.MentionOf,
 		"options": optionsNode(a.Options), "questions": questionsNode(a.Questions), "steps": stepsNode(a.Steps), "machine": machineNode(a.Machine, true),
 	}
+	if a.KeepOpen {
+		node["keep_open"] = true
+	}
 	if len(a.ReviewBy) > 0 {
 		node["review_by"] = cardMetadataNode(a.ReviewBy)
 	}
@@ -1045,6 +1056,9 @@ func Revision(a Ask) string {
 		"scope": scopeNode(n), "kind": n.Kind, "question": n.Question, "options": opts, "questions": questionsNode(n.Questions),
 		"recommendation": n.Recommendation, "supersedes": n.Supersedes,
 		"steps": stepsNode(n.Steps), "machine": machineNode(n.Machine, true),
+	}
+	if n.KeepOpen {
+		node["keep_open"] = true
 	}
 	if len(n.ReviewBy) > 0 {
 		node["review_by"] = cardMetadataNode(n.ReviewBy)
