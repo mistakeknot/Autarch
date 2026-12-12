@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { ArchiveQuery } from "./archive.js";
 import { PickActionQuerySchema } from "./pickquery.js";
+import { QUALIFICATION_REF_PATTERN } from "./updateprov.js";
 
 // Card outcome parsing is always available, independent of action adapters.
 export const expectedOutcomeReaderVersions = [1] as const;
@@ -100,7 +101,7 @@ export const homeMethods = {
   },
   revokeApproval: { input: z.object({ approval_id: z.string().min(1) }), output: result },
   updateInfo: { input: z.null(), output: readModel },
-  requestUpdate: { input: z.object({ sha: z.string().regex(/^[0-9a-f]{40}$/) }).strict(), output: result },
+  requestUpdate: { input: z.object({ sha: z.string().regex(/^[0-9a-f]{40}$/), migration_qualification_ref: z.string().regex(QUALIFICATION_REF_PATTERN).optional() }).strict(), output: result },
   setViewing: { input: z.object({ decision_id: z.string().min(1).nullable() }), output: result },
   clickTiming: { input: z.object({ kind: z.enum(["paint", "setViewing", "conversation", "pick", "later"]), ms: z.number().int().min(0).max(3_600_000), width: z.number().int().min(0).max(100_000) }).strict(), output: result },
   cardState: { input: z.object({ key: z.string().regex(/^[A-Z][A-Z0-9]{1,11}-\d{1,7}$/) }), output: readModel },

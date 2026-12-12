@@ -1,9 +1,12 @@
+import { useCallback, useState } from "react";
 import { ActionButton } from "./buttons.js";
+import { QUALIFICATION_REF_ERROR, validQualificationRef } from "../updateprov.js";
 
 export type UpdateInfoView = {
   status: { installed: string; latest: string; count: number; subjects: string[]; checked_at: string } | null;
   result: { sha: string; ok: boolean; finished_at: string; message: string } | null;
-  request: { sha: string; clicked_at: string } | null;
+  /** The stored request without its reference: only whether one was given. */
+  request: { sha: string; clicked_at: string; has_qualification_ref?: boolean } | null;
   available: boolean;
   pending: boolean;
   /** Server time (ISO); ages are measured against it. */
@@ -88,12 +91,47 @@ function PendingText({ note }: { note: PendingNote }) {
   );
 }
 
-export function UpdateMenu({ info, onRequest, error }: { info: UpdateInfoView | null; onRequest: (sha: string) => void; error?: string | null }) {
+// A single-line field deletes or rewrites line breaks while text is inserted, before onChange runs, so the value it then reports
+// can be a different, valid reference (pasting "REF\n" reports "REF"). A reference never contains a line break, so the complete
+// text that would result is invalid; the insertion is refused whole and nothing the browser altered is ever read.
+const LINE_BREAK = /[\r\n]/;
+const REF_REFUSED = "That text has a line break, so it was not added. Paste the reference on one line.";
+
+export function UpdateMenu({ info, onRequest, error }: { info: UpdateInfoView | null; onRequest: (sha: string, ref?: string) => void; error?: string | null }) {
+  // The typed reference belongs to one target commit. It is dropped on submit (so a failed request never shows it again) and
+  // whenever the target changes (so it can never ride along on a newer commit). `refused` marks a refused insertion: the field
+  // may still hold earlier text, which must not be submitted until the person edits the field.
+  const target = info?.status?.latest ?? "";
+  const [entry, setEntry] = useState({ target, value: "", refused: false });
+  if (entry.target !== target) setEntry({ target, value: "", refused: false });
+  const ref = entry.target === target ? entry.value : "";
+  const refused = entry.target === target && entry.refused;
+  const refuse = useCallback((text: string | null | undefined, e: { preventDefault(): void }) => {
+    // An event that carries no text (an empty paste, Backspace with the caret at zero) changes nothing, so it says nothing
+    // about the refusal either way; a real edit reaches onChange, which clears it.
+    if (text == null || text === "") return;
+    if (!LINE_BREAK.test(text)) {
+      // Inserting text without a line break is the person trying again. Text identical to the selection leaves the value
+      // unchanged, so onChange never fires; the refusal has to clear here or it would outlive the retry.
+      setEntry((c) => (c.refused ? { ...c, refused: false } : c));
+      return;
+    }
+    e.preventDefault();
+    setEntry((c) => (c.refused ? c : { ...c, refused: true }));
+  }, []);
+  // beforeinput is the one place that sees every insertion (paste, drop, menu paste) before the browser edits the value.
+  const watchInput = useCallback((el: HTMLInputElement | null) => {
+    if (el === null) return undefined;
+    const on = (e: Event) => { const i = e as InputEvent; refuse(i.data ?? i.dataTransfer?.getData("text/plain"), i); };
+    el.addEventListener("beforeinput", on);
+    return () => el.removeEventListener("beforeinput", on);
+  }, [refuse]);
   const head = updateLabel(info);
   if (!info || !info.status || head === null) return null;
   const { status, result } = info;
   const failed = head.state === "failed";
   const label = head.label;
+  const refBad = refused || (ref !== "" && !validQualificationRef(ref));
   return (
     <details data-update-menu data-update-state={head.state}>
       <summary className="cursor-pointer text-sm font-medium" data-update-label>{label}</summary>
@@ -107,10 +145,29 @@ export function UpdateMenu({ info, onRequest, error }: { info: UpdateInfoView | 
         {result !== null ? <p className="mt-2" data-update-result data-ok={result.ok ? "true" : "false"}>{`Last update ${short(result.sha)} ${result.ok ? "succeeded" : "failed"} at ${result.finished_at}: ${result.message}`}</p> : null}
         {error ? <p role="alert" className="mt-2 font-medium text-[var(--destructive-text,var(--destructive))]" data-update-error>{error}</p> : null}
         {info.pending ? (
-          <PendingText note={pendingNote(info)} />
+          <>
+            <PendingText note={pendingNote(info)} />
+            {info.request?.has_qualification_ref ? <p className="mt-1 text-muted-foreground" data-update-ref-present>A qualification reference was included with this request.</p> : null}
+          </>
         ) : info.available ? (
           <div className="mt-2">
-            <ActionButton tone="recommended" onClick={() => onRequest(status.latest)} data-update-request>{`${failed ? "Retry update to" : "Request update to"} ${short(status.latest)}`}</ActionButton>
+            <label className="mb-2 block">
+              <span className="text-muted-foreground">Migration qualification reference (optional)</span>
+              <input
+                type="text"
+                value={ref}
+                autoComplete="off"
+                spellCheck={false}
+                ref={watchInput}
+                onPaste={(e) => refuse(e.clipboardData.getData("text/plain"), e)}
+                onChange={(e) => setEntry({ target, value: e.target.value, refused: false })}
+                aria-invalid={refBad}
+                className="mt-1 block w-full rounded border border-input bg-transparent px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                data-update-ref
+              />
+            </label>
+            {refBad ? <p role="alert" className="mb-2 font-medium text-[var(--destructive-text,var(--destructive))]" data-update-ref-error>{refused ? REF_REFUSED : QUALIFICATION_REF_ERROR}</p> : null}
+            <ActionButton tone="recommended" disabled={refBad} onClick={() => { onRequest(status.latest, ref === "" ? undefined : ref); setEntry({ target, value: "", refused: false }); }} data-update-request>{`${failed ? "Retry update to" : "Request update to"} ${short(status.latest)}`}</ActionButton>
             <p className="mt-1 text-muted-foreground">The runner checks this commit is on main, backs up the data, installs, and rolls back if it fails.</p>
           </div>
         ) : null}

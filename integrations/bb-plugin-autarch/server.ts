@@ -36,6 +36,7 @@ import { Queue } from "./queue.js";
 import { receiptLogPath } from "./script-receipts.js";
 import { touchTrigger } from "./trigger.js";
 import { checkRequest, updateInfo } from "./updates.js";
+import { callerFromHandlerContext } from "./updateprov.js";
 import { ghViewReal } from "./ghview.js";
 import { MergeRecheck } from "./mergerecheck.js";
 import { CommentPoller, conversationView, openTaskIds, unreadCounts } from "./conversation.js";
@@ -854,14 +855,19 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
       const p = need();
       return updateInfo(updateDir, p.store.setting("update_request"), updateEnv(p.svc.time()));
     },
-    /** A click only records {sha, clicked_at} in this plugin's store; the runner outside the plugin acts on it. */
-    async requestUpdate(i: { sha: string }) {
+    /**
+     * A click only records the request row in this plugin's store; the runner outside the plugin acts
+     * on it. The row carries who asked, taken only from the host's handler context (never the input),
+     * and the optional opaque qualification reference, which is stored for the runner and not echoed.
+     */
+    async requestUpdate(i: { sha: string; migration_qualification_ref?: string }, ctx?: unknown) {
       const p = need();
-      const r = checkRequest(updateInfo(updateDir, p.store.setting("update_request"), updateEnv(p.svc.time())), i.sha, p.svc.time());
+      const r = checkRequest(updateInfo(updateDir, p.store.setting("update_request"), updateEnv(p.svc.time())), i.sha, p.svc.time(), callerFromHandlerContext(ctx), i.migration_qualification_ref);
       if (!r.ok) return r;
       p.store.setSetting("update_request", JSON.stringify(r.request));
       touchTrigger(updateDir);
-      return { ok: true, request: r.request };
+      const { migration_qualification_ref: ref, ...shown } = r.request;
+      return { ok: true, request: { ...shown, has_qualification_ref: ref !== undefined } };
     },
     async markSeen(i: { item: string }) {
       need().dele.markSeen(MK, i.item);
@@ -952,10 +958,10 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
       /* display-only */
     }
   };
-  const jsonSafe = <F extends (i: never) => Promise<unknown>>(name: string, f: F): F =>
-    (async (i: never) => {
+  const jsonSafe = <F extends (i: never, ctx?: never) => Promise<unknown>>(name: string, f: F): F =>
+    (async (i: never, ctx?: never) => {
       const t0 = performance.now();
-      const r = await f(i);
+      const r = await f(i, ctx);
       const t1 = performance.now();
       const out = r === undefined ? null : JSON.parse(JSON.stringify(r));
       const t2 = performance.now();

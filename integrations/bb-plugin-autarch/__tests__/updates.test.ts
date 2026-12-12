@@ -59,7 +59,7 @@ describe("updateInfo", () => {
 describe("checkRequest", () => {
   const info = () => updateInfo(dir({ "status.json": status }), undefined);
   it("accepts only the latest offered sha", () => {
-    expect(checkRequest(info(), B, "t")).toEqual({ ok: true, request: { sha: B, clicked_at: "t" } });
+    expect(checkRequest(info(), B, "t")).toEqual({ ok: true, request: { sha: B, clicked_at: "t", caller: { kind: "unknown" } } });
     expect(checkRequest(info(), A, "t").ok).toBe(false);
     expect(checkRequest(info(), "HEAD", "t").ok).toBe(false);
   });

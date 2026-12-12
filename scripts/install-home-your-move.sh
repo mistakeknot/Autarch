@@ -74,6 +74,40 @@ runtime_names_live_process() {   # $1 = bb-app-runtime.json, $2 = proc root
   done <"$2/$pid/cmdline"
   return 1
 }
+# update provenance: begin (additive: the caller and qualification-reference report line)
+# Who asked for this run, as the update runner reports it through three environment variables (HOME_UPDATE_CALLER_KIND =
+# client|plugin, HOME_UPDATE_CALLER_PLUGIN_ID, HOME_UPDATE_MIGRATION_QUALIFICATION_REF). Prints one report line, no newline issues:
+# only fixed words and a plugin id that passed the allowlist ever reach it, and the reference is reported as present, absent or
+# invalid, never printed. A value that is malformed in any way (a control character or trailing newline, a wrong length, a foreign
+# character) counts as unknown / invalid. With none of the three set there is no evidence: a --go run says unknown (a hand-run
+# install looks the same), and --check and --rollback say they are not update requests. Not read from the stored request row and
+# not from the shell account. $1 = mode.
+update_provenance_line() {
+  local LC_ALL=C kind=${HOME_UPDATE_CALLER_KIND-} pid=${HOME_UPDATE_CALLER_PLUGIN_ID-} ref=${HOME_UPDATE_MIGRATION_QUALIFICATION_REF-} who refnote
+  if [ -z "${HOME_UPDATE_CALLER_KIND+x}${HOME_UPDATE_CALLER_PLUGIN_ID+x}${HOME_UPDATE_MIGRATION_QUALIFICATION_REF+x}" ]; then
+    case ${1-} in
+      check|rollback) echo "Update provenance: none; --$1 is not an update request" ;;
+      *) echo "Update provenance: caller unknown; qualification reference unknown (no evidence supplied; a hand-run install looks the same)" ;;
+    esac
+    return 0
+  fi
+  who=unknown
+  case $kind in
+    client) [ -n "$pid" ] || who="generic client" ;;
+    plugin)
+      if [ "${#pid}" -ge 1 ] && [ "${#pid}" -le 128 ]; then
+        case $pid in *[!A-Za-z0-9._:@/+-]*) ;; *) who="plugin $pid" ;; esac
+      fi ;;
+  esac
+  if [ -z "$ref" ]; then refnote=absent
+  elif [ "${#ref}" -le 256 ]; then
+    case $ref in *[![:graph:]]*) refnote="invalid (not shown)" ;; *) refnote=present ;;
+    esac
+  else refnote="invalid (not shown)"
+  fi
+  echo "Update provenance: caller $who; qualification reference $refnote"
+}
+# update provenance: end
 # Sourced (by the tests), the function above is all that is defined.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
@@ -198,6 +232,9 @@ finish() {
   fi
 }
 trap finish EXIT
+# update provenance: begin
+say "$(update_provenance_line "$MODE")"
+# update provenance: end
 
 # A failed precondition: --go and --rollback stop at the first ($2 is the exit code); --check records it, goes on, and exits with
 # the first code after the last check, so one run lists everything that would stop --go.

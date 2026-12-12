@@ -432,9 +432,9 @@ function HomePage({ subPath = "", experimental_activationId: activationId }: {
     const t = setInterval(loadUpdate, updatePoll);
     return () => clearInterval(t);
   }, [loadUpdate, updatePoll]);
-  const requestUpdate = (sha: string) => {
+  const requestUpdate = (sha: string, ref?: string) => {
     setUpdateError(null);
-    void rpc.call("requestUpdate", { sha }).then((r) => {
+    void rpc.call("requestUpdate", ref === undefined ? { sha } : { sha, migration_qualification_ref: ref }).then((r) => {
       const v = r as { ok: boolean; error?: string };
       if (!v.ok) setUpdateError(v.error ?? "the request was refused");
       loadUpdate();
