@@ -29,7 +29,6 @@ import { ledgerPath } from "./ledger.js";
 import { Delegation, type ThreadRow } from "./delegation.js";
 import { exportEvents } from "./export.js";
 import { FeedCaches } from "./feed.js";
-import { owedAsk } from "./askbody.js";
 import { ServeClient, tokenReader } from "./serve.js";
 import { CardWriter } from "./cardwrites.js";
 import { Queue } from "./queue.js";
@@ -292,6 +291,7 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
       catchup: lazy((p) => p.catchup),
       waiting: () => waitingNow(need().svc, need().dele, need().catchup),
       rule: (id, option, reason, ctx) => need().dele.ruleResolved(id, option, reason, ctx),
+      onRelayClaim: () => bb.realtime.publish("home-queue-changed", {}),
       relayPick: async (envelope) => {
         // Before the store is open there is nothing to record into: say so (exit 3) rather than throw.
         if (!parts) return { ok: false as const, status: 503, error: "home is not ready" };
@@ -617,7 +617,7 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
         filed_at: d.filed_at,
         revision: d.revision,
         task_id: d.task_id ?? null,
-        ...owedAsk(d.body_json, d.source),
+        ...p.svc.owedAskView(d),
         ...p.svc.secretReadModel(d.task_id, d.card_fp),
         ...p.svc.cujgelReadModel(d.id),
         pick_targets: p.svc.pickTargetPresentation(d.id),

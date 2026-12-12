@@ -156,6 +156,13 @@ export interface RelayEvidence {
 
 export type PickSurface = "home" | "overlay" | "cli" | "claude-code";
 
+export interface RelayClaim {
+  decision_id: string;
+  revision: string;
+  session_id: string;
+  expires_at: string;
+}
+
 export interface PickInput {
   decision_id: string;
   pick_id: string;
@@ -165,6 +172,7 @@ export interface PickInput {
   /** "claude-code" is stored as 'cli' with a relay_picks row (required with it), and read back as "claude-code". */
   surface: PickSurface;
   reason?: string | null;
+  answers?: Readonly<Record<string, string>>;
   picked_at?: string;
   params_hash?: string | null;
   /** Mint this record in the pick's transaction; the caller passes it only for mk's pick. */
@@ -273,7 +281,7 @@ export interface PickEvidenceSnapshot {
   vizier: string | null;
 }
 
-export interface PickRow extends Required<Omit<PickInput, "reason" | "params_hash" | "approval" | "guard" | "capture" | "relay">> {
+export interface PickRow extends Required<Omit<PickInput, "reason" | "answers" | "params_hash" | "approval" | "guard" | "capture" | "relay">> {
   reason: string | null;
   params_hash: string | null;
 }
@@ -454,6 +462,16 @@ export class Store {
         "INSERT INTO settings_kv(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
       )
       .run(key, value);
+  }
+
+  /** The caller supplies the open decision it just read. Supersession and expiry need no sweep. */
+  relayClaim(taskId: string, decision: string, revision: string, at: string): RelayClaim | undefined {
+    const raw = this.setting(`relay-claim:${taskId}`);
+    if (!raw) return undefined;
+    let claim: RelayClaim | null;
+    try { claim = JSON.parse(raw); } catch { return undefined; }
+    if (claim?.decision_id === decision && claim.revision === revision && typeof claim.session_id === "string"
+      && Date.parse(claim.expires_at) > Date.parse(at)) return claim;
   }
 
   private stampQuery: Database.Statement | undefined;
@@ -901,7 +919,7 @@ export class Store {
 
   /** Insert the pick and its obligations and one event in one transaction [C-3] [C-5]. */
   recordPick(p: PickInput, obligations: ObligationInput[] = [], cardWrites: CardWriteInput[] = []): PickResult {
-    const { approval, guard, capture, relay, ...pickParams } = p;
+    const { approval, guard, capture, relay, answers, ...pickParams } = p;
     if ((p.surface === "claude-code") !== (relay !== undefined)) throw new Error("a relay record goes with, and only with, the claude-code surface");
     const stored = { ...pickParams, surface: p.surface === "claude-code" ? "cli" : p.surface };
     return this.tx((): PickResult => {
@@ -942,7 +960,13 @@ export class Store {
         this.db
           .prepare("UPDATE cards SET state = 'ruled', display_reason = NULL, updated_at = @at WHERE task_id = (SELECT task_id FROM decisions WHERE id = @id AND source = 'card')")
           .run({ id: p.decision_id, at });
-        this.event("picked", p.decision_id, { pick_id: p.pick_id, option_id: p.option_id, by: p.by });
+        // Home stays eligible while chat asks. The first committed pick is final. A later conflicting
+        // pick takes the existing refusal path. A rollback restores the claim along with the card.
+        this.db.prepare(`DELETE FROM settings_kv WHERE key = (
+          SELECT 'relay-claim:' || task_id FROM decisions WHERE id = ? AND source = 'card'
+        ) AND CASE WHEN json_valid(value) THEN json_extract(value, '$.decision_id') = ?
+          AND json_extract(value, '$.revision') = ? ELSE 0 END`).run(p.decision_id, p.decision_id, p.revision);
+        this.event("picked", p.decision_id, { pick_id: p.pick_id, option_id: p.option_id, by: p.by, ...(answers ? { answers } : {}) });
         this.hook("event-inserted");
         return { ok: true, pick_id: p.pick_id };
       }

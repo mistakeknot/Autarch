@@ -16,7 +16,7 @@ import { readSettled } from "./settled.js";
 import { buildQueue } from "./queueview.js";
 import type { PickResult, Service } from "./service.js";
 import type { TargetEvidence } from "./picktarget.js";
-import { relayCardView, type RelayOutcome } from "./relaypick.js";
+import { claimRelayCard, relayCardView, type RelayOutcome } from "./relaypick.js";
 import { PAYLOAD_MAX_BYTES, SIGNATURE_MAX_BYTES } from "./relaysig.js";
 
 export const REQUEST_LIMIT = 16 * 1024;
@@ -47,6 +47,7 @@ export interface HomeCliParts {
   traceability?: (since: string) => Promise<unknown>;
   /** Record a pick that mk signed on their Mac (relaypick.ts). Omitted, `relay-pick` is unavailable. */
   relayPick?: (envelope: unknown) => Promise<RelayOutcome>;
+  onRelayClaim?: () => void;
 }
 
 const out = (v: unknown): PluginCliResult => ({ exitCode: 0, stdout: JSON.stringify(v) });
@@ -408,6 +409,24 @@ export function homeCli(p: HomeCliParts) {
           if (r.ok) return out(r.view);
           const failure = err(exitFor(r.status), r.error);
           return r.closure ? { ...failure, stdout: JSON.stringify(r.closure) } : failure;
+        },
+      }),
+
+      "relay-claim": cliCommand({
+        summary: "Tell Home which Claude Code session is asking this card for the next ten minutes",
+        positionals: [{ name: "key", description: "The card key.", required: true }],
+        options: {
+          session: { type: "string", required: true, description: "Claude Code session id." },
+          decision: { type: "string", required: true, description: "Decision id from relay-card." },
+          revision: { type: "string", required: true, description: "Revision from relay-card." },
+        },
+        run({ positionals, options }) {
+          let r;
+          try { r = claimRelayCard(svc, positionals.key, options.decision, options.revision, options.session); }
+          catch { return err(3, "home could not record the claim; read the card again"); }
+          if (r.ok) { p.onRelayClaim?.(); return out(r.claim); }
+          const failure = err(exitFor(r.status), r.error);
+          return r.claim ? { ...failure, stdout: JSON.stringify(r.claim) } : failure;
         },
       }),
 

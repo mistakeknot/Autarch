@@ -18,6 +18,7 @@ import { DocLink } from "./docreader.js";
 import { HoldEndLine } from "./holdendline.js";
 import type { HoldEnd } from "../holdend.js";
 import type { Question } from "../model.js";
+import type { RelayClaim } from "../store.js";
 import { freeOwnWordsId } from "../ownwords.js";
 import { MultiPick } from "./multipick.js";
 import { UnreadableCard, unreadableLabel } from "./unreadable.js";
@@ -120,7 +121,7 @@ export type OwedAsk = {
   held?: { reason: string; by: string; at: string; end?: HoldEnd | null } | null;
   /** Set while mk has set the card aside for later: it stays open and unruled, in the Later group, outside the Waiting count. */
   later?: { at: string; by: string } | null;
-  ask: { question: string; recommendation?: string; options: Option[]; questions?: Question[]; evidence?: Evidence[]; group?: MergeGroup };
+  ask: { question: string; claim?: RelayClaim; recommendation?: string; options: Option[]; questions?: Question[]; evidence?: Evidence[]; group?: MergeGroup };
   pick_targets?: Record<string, PickPresentation>;
   /** The stored ask could not be read: `ask` is then empty, and the card is shown marked with nothing to answer. */
   unreadable?: boolean;
@@ -343,6 +344,18 @@ export function AskCard(props: { ask: OwedAsk; onPick: OnPick; onOpen: (thread: 
   return props.ask.unreadable ? <UnreadableCard id={props.ask.id} cardKey={props.ask.key} /> : <ReadableAskCard {...props} />;
 }
 
+function ClaimNotice({ expiresAt }: { expiresAt: string }) {
+  const expiry = Date.parse(expiresAt);
+  const [visible, setVisible] = useState(() => expiry > Date.now());
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(false), Math.max(0, expiry - Date.now()));
+    return () => clearTimeout(timer);
+  }, [expiry]);
+  return visible ? <p className="mt-2 text-sm text-muted-foreground">
+    Being asked in Claude Code until <time dateTime={expiresAt}>{new Date(expiry).toLocaleTimeString()}</time>. You can still answer here.
+  </p> : null;
+}
+
 function ReadableAskCard({ ask, onPick, onOpen, nowMs, onNote, onLater, unbound = false, preselectedOption }: { ask: OwedAsk; onPick: OnPick; onOpen: (thread: string) => void; nowMs?: number; onNote?: OnNote; onLater?: OnLater; unbound?: boolean; preselectedOption?: string }) {
   const preselected = cardOptionSelection(unbound ? undefined : preselectedOption, ask).option;
   const suggestionId = useId();
@@ -384,6 +397,8 @@ function ReadableAskCard({ ask, onPick, onOpen, nowMs, onNote, onLater, unbound 
         {ask.cujgel ? <CujgelOpen link={ask.cujgel} /> : null}
       </p>
       {glanceOf ? <GlanceBlock g={glanceOf} /> : null}
+      {ask.ask.claim?.decision_id === ask.id && ask.ask.claim.revision === ask.revision
+        ? <ClaimNotice key={ask.ask.claim.expires_at} expiresAt={ask.ask.claim.expires_at} /> : null}
       <QuestionText text={ask.ask.question} />
       {ask.secret_unavailable ? <p className="mt-4 text-xs leading-relaxed text-muted-foreground">Text entry unavailable: could not check this card for a secret request</p> : null}
       {secret ? <SecretSection key={JSON.stringify(secret)} metadata={secret} /> : null}

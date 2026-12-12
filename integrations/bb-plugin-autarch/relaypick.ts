@@ -9,7 +9,7 @@ import { z } from "zod";
 import { readStoredAsk } from "./askbody.js";
 import { ANSWERS_OPTION_ID, OTHER_OPTION_ID, type Service } from "./service.js";
 import { isOwnWordsForm } from "./ownwords.js";
-import type { PickRow, RelayEvidence } from "./store.js";
+import type { PickRow, RelayClaim, RelayEvidence } from "./store.js";
 import { PAYLOAD_MAX_BYTES, RELAY_REASON_MAX, SIGNATURE_MAX_BYTES, verifyRelaySignature, RELAY_IDENTITY, RELAY_NAMESPACE, type VerifyOptions } from "./relaysig.js";
 
 export const SIGNED_AT_MAX_AGE_MS = 10 * 60_000;
@@ -173,6 +173,8 @@ export interface RelayCardView {
   key: string;
   decision_id: string;
   revision: string;
+  generation: number;
+  pick_id: null;
   question: string;
   options: { id: string; label: string }[];
   questions: { id: string; prompt: string; options: { id: string; label: string }[]; recommendation?: string }[];
@@ -182,6 +184,8 @@ interface RelayCardClosure {
   key: string;
   decision_id: string | null;
   revision: string | null;
+  generation: number | null;
+  pick_id: string | null;
   channel: "home" | "signed-relay" | "vizier-rule" | "withdrawn" | "superseded" | null;
   closed_at: string | null;
   option_id: string | null;
@@ -211,8 +215,10 @@ function cardClosure(svc: Service, card: CardRow): RelayCardClosure | undefined 
   // Never use a pick from a previous generation to answer for this decision.
   const current = svc.currentGeneration(card.task_id);
   const d = current?.source === "card" && current.kind === "decide" ? current : undefined;
+  const pick = d && svc.store.pick(d.id);
   const report: RelayCardClosure = {
     key: card.card_key, decision_id: d?.id ?? null, revision: d?.revision ?? null,
+    generation: typeof d?.generation === "number" ? d.generation : null, pick_id: pick?.pick_id ?? null,
     channel: null, closed_at: d?.resolved_at ?? null, option_id: null, option_label: null, replacement_key: null,
   };
   if (d) {
@@ -221,7 +227,6 @@ function cardClosure(svc: Service, card: CardRow): RelayCardClosure | undefined 
       { filed_at: string; card_key: string | null } | undefined;
     if (replacement) return { ...report, channel: "superseded", closed_at: replacement.filed_at, replacement_key: replacement.card_key };
     if (d.withdrawn_at) return { ...report, channel: "withdrawn", closed_at: d.withdrawn_at };
-    const pick = svc.store.pick(d.id);
     if (pick) {
       const ask = d.revision === pick.revision ? readStoredAsk(d.body_json, "card") : null;
       return {
@@ -234,6 +239,27 @@ function cardClosure(svc: Service, card: CardRow): RelayCardClosure | undefined 
 }
 
 type RelayCardResult = { ok: true; view: RelayCardView } | { ok: false; status: number; error: string; closure?: RelayCardClosure };
+
+type ClaimResult = { ok: true; claim: RelayClaim } | { ok: false; status: number; error: string; claim?: RelayClaim };
+
+export function claimRelayCard(svc: Service, key: string, decision: string, revision: string, session: string): ClaimResult {
+  if (!svc.ready()) return { ok: false, status: 503, error: "home is not ready" };
+  if (!/^[A-Za-z0-9._:-]{1,128}$/.test(session)) return { ok: false, status: 400, error: "invalid session id" };
+  return svc.store.atomically((): ClaimResult => {
+    const found = openDecision(svc, key);
+    if (!found.ok) return found;
+    const { card, d } = found;
+    if (card.state !== "open" || d.id !== decision || d.revision !== revision || svc.currentGeneration(card.task_id)?.id !== decision) {
+      return { ok: false, status: 409, error: "the card or its revision changed; read it again" };
+    }
+    const now = svc.time();
+    const existing = svc.store.relayClaim(card.task_id, decision, revision, now);
+    if (existing && existing.session_id !== session) return { ok: false, status: 409, error: "another session is asking this card", claim: existing };
+    const claim = { decision_id: decision, revision, session_id: session, expires_at: new Date(Date.parse(now) + 10 * 60_000).toISOString() };
+    svc.store.setSetting(`relay-claim:${card.task_id}`, JSON.stringify(claim));
+    return { ok: true, claim };
+  });
+}
 
 /** Read the live signing view or recorded closure in a single read snapshot. */
 export function relayCardView(svc: Service, key: string): RelayCardResult {
@@ -256,6 +282,7 @@ function readRelayCard(svc: Service, key: string): RelayCardResult {
       key,
       decision_id: String(found.d.id),
       revision: String(found.d.revision),
+      generation: Number(found.d.generation), pick_id: null,
       question: ask.question,
       options: (ask.options ?? []).flatMap((o) => (o.id === undefined ? [] : [{ id: o.id, label: o.label }])),
       questions: (ask.questions ?? []).map((q) => ({

@@ -7,7 +7,7 @@ import { ledgerId } from "./ledger.js";
 import { isOwnWordsForm } from "./ownwords.js";
 import { hasAcceptedPickEvidence, LIVE_DELIVERY_AVAILABLE, PICK_POLICY_VERSION, type PickEvaluation } from "./pickhandler.js";
 import { pickFactSheet, pickFactsJson, type PickDelivery, type PickFacts } from "./pickfacts.js";
-import type { Store, PickActionRow, PickHandlerControlRow } from "./store.js";
+import type { Store, PickActionRow, PickHandlerControlRow, PickRow } from "./store.js";
 import { PickActionQuerySchema, type PickActionQuery, type PickActionUnavailableReason } from "./pickquery.js";
 export type { PickActionQuery } from "./pickquery.js";
 const object = z.record(z.string(), z.unknown());
@@ -83,6 +83,30 @@ function resolveDecision(store: Store, query: Exclude<PickActionQuery, { pick_id
   return db.prepare("SELECT * FROM decisions WHERE task_id = ? AND source = 'card' AND generation > 0 ORDER BY generation DESC LIMIT 1")
     .get(taskId) as ReturnType<Store["decision"]>;
 }
+/** Read IDs recorded at commit. Older signed picks also retain the accepted payload. Labels and notes are ambiguous. */
+function recordedAnswers(store: Store, pick: PickRow): Record<string, string> | "unavailable" {
+  let raw: string | undefined;
+  if (pick.surface === "claude-code") {
+    const relay = store.db.prepare("SELECT payload_b64, payload_sha256 FROM relay_picks WHERE decision_id = ? AND pick_id = ?")
+      .get(pick.decision_id, pick.pick_id) as { payload_b64: string; payload_sha256: string } | undefined;
+    if (!relay) return "unavailable";
+    raw = Buffer.from(relay.payload_b64, "base64").toString("utf8");
+    if (sha(raw) !== relay.payload_sha256) return "unavailable";
+  } else {
+    const event = store.db.prepare("SELECT detail_json FROM events WHERE decision_id = ? AND type = 'picked'")
+      .get(pick.decision_id) as { detail_json: string } | undefined;
+    raw = event?.detail_json;
+  }
+  if (!raw) return "unavailable";
+  try {
+    const detail = JSON.parse(raw);
+    if (detail?.pick_id !== pick.pick_id || detail.option_id !== pick.option_id) return "unavailable";
+    if (pick.surface === "claude-code" && (detail.decision_id !== pick.decision_id || detail.revision !== pick.revision)) return "unavailable";
+    const ids = z.record(z.string(), z.string()).safeParse(detail.answers);
+    return ids.success ? ids.data : "unavailable";
+  } catch { return "unavailable"; }
+}
+
 function readSnapshot(s: PickReadSources, query: PickActionQuery, routing: (ordinary: boolean) => void) {
   const { store } = s;
   const db = store.db;
@@ -109,7 +133,13 @@ function readSnapshot(s: PickReadSources, query: PickActionQuery, routing: (ordi
   if (!ask) return failed("immutable ask unavailable");
   if (!action) {
     if (protectedWork) return failed("protected routing without captured action", "relay-evidence-conflict");
-    if (!ask.options?.some(o => o.on_pick)) return { ok: true as const, kind: "no-action" as const, ordinary_continuation: true, pick_id: pick.pick_id, decision_id: pick.decision_id, generation: d.generation ?? null };
+    if (!ask.options?.some(o => o.on_pick)) {
+      const multi = pick.option_id === "answers" && ask.questions?.length && !ask.options?.some(o => o.id === "answers");
+      return { ok: true as const, kind: "no-action" as const, ordinary_continuation: true,
+        pick_id: pick.pick_id, decision_id: pick.decision_id, generation: d.generation ?? null,
+        option_id: pick.option_id, revision: pick.revision, surface: pick.surface, reason: pick.reason,
+        ...(multi ? { answers: recordedAnswers(store, pick) } : {}) };
+    }
     return failed("participating capture unavailable; collection is not a successful shadow sample", "capture-absent");
   }
   if (action.generation !== d.generation || action.revision !== pick.revision || action.card_fp !== d.card_fp) return failed("immutable identity conflict", "identity-conflict");
