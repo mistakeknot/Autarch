@@ -540,9 +540,7 @@ function HomePage({ subPath = "", experimental_activationId: activationId }: {
               }
               void timed("setViewing", rpc.call("setViewing", { decision_id })).catch(() => {});
             }}
-            onPick={(decision_id, option_id, revision, reason, images, answers) => {
-              return sendPanelPick(decision_id, option_id, revision, reason, images, answers);
-            }}
+            onPick={sendPanelPick}
           />
           </>
         );
@@ -560,9 +558,7 @@ function HomePage({ subPath = "", experimental_activationId: activationId }: {
             nowMs={Date.now()}
             onNote={(decision_id, text, images) => note({ decision_id }, text, images)}
             onOpen={openBeside}
-            onPick={(decision_id, option_id, revision, reason, images, answers) => {
-              return sendPanelPick(decision_id, option_id, revision, reason, images, answers);
-            }}
+            onPick={sendPanelPick}
           />
         );
       }
@@ -652,9 +648,7 @@ function HomePage({ subPath = "", experimental_activationId: activationId }: {
             onOpen={openBeside}
             onRevoke={revoke}
             onView={(decision_id) => void timed("setViewing", rpc.call("setViewing", { decision_id })).catch(() => {})}
-            onPick={(decision_id, option_id, revision, reason, images, answers) => {
-              return sendPanelPick(decision_id, option_id, revision, reason, images, answers);
-            }}
+            onPick={sendPanelPick}
           />
         </div>
       </DocReaderHost></ConversationProvider>

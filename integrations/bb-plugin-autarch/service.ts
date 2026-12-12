@@ -25,6 +25,7 @@ const NEEDS_END = "a hold needs its end: pass --until DATE (for example 2026-11-
 export type Hold = { reason: string; by: string; at: string; n?: string; end?: HoldEnd };
 /** mk set the card aside to do after the fast ones (bead mk-8741). The card stays open and unruled. */
 export type Later = { at: string; by: string };
+type CardMarks<T extends Later> = { stamp: string | null; values: Record<string, T> };
 import { readAsk, UNREADABLE_REFUSAL as UNREADABLE_PICK } from "./askbody.js";
 import { identity, normalizedJson, parseAsk, parseExistingAsk, revision, semanticKey, type Ask, type Question } from "./model.js";
 import { pickWrites } from "./cardwrites.js";
@@ -1480,34 +1481,42 @@ export class Service {
   // (no schema change). A hold hides the card from "needs you now"; it never closes, rules or edits the card.
   // The parsed list is kept (outside a transaction) while the store's settings stamp is the same, so a poll that asks about every card parses
   // the stored value once, not once per card. Readers get copies: nothing outside can change what the next one sees.
-  private holdCache: { stamp: string; holds: Record<string, Hold> } | undefined;
+  private readonly holdCache: CardMarks<Hold> = { stamp: null, values: {} };
   /** Every stored hold, expired or not (the sweep needs the expired ones to tell their holders). */
   private rawHolds(): Record<string, Hold> {
-    const stamp = this.store.settingsStamp();
-    if (stamp === null) return this.parseHolds();
-    if (this.holdCache?.stamp === stamp) return this.holdCache.holds;
-    const holds = this.parseHolds();
-    this.holdCache = { stamp, holds };
-    return holds;
+    return this.readCardMarks("holds", this.holdCache, (entry, { by, at }) => {
+      if (typeof entry.reason !== "string" || entry.reason.trim() === "") return;
+      // An unreadable end leaves a hold with no end.
+      const end = parseStoredEnd(entry.end);
+      return { reason: entry.reason, by, at, ...(typeof entry.n === "string" ? { n: entry.n } : {}), ...(end ? { end } : {}) };
+    });
   }
-  private parseHolds(): Record<string, Hold> {
+  private readCardMarks<T extends Later>(
+    key: "holds" | "later", cache: CardMarks<T>, decode: (entry: Record<string, unknown>, mark: Later) => T | undefined,
+  ): Record<string, T> {
+    const stamp = this.store.settingsStamp();
+    if (stamp !== null && cache.stamp === stamp) return cache.values;
+    let values: Record<string, T> = {};
     try {
-      const v = JSON.parse(this.store.setting("holds") ?? "{}");
-      if (!v || typeof v !== "object" || Array.isArray(v)) return {};
-      // Fail open: an entry without a reason, a writer and a readable time is not a hold. An end that is not exactly
-      // one readable date or event is dropped, leaving a hold with no end.
-      const ok: Record<string, Hold> = {};
-      for (const [id, h] of Object.entries(v as Record<string, unknown>)) {
-        const e = h as { reason?: unknown; by?: unknown; at?: unknown; n?: unknown; end?: unknown } | null;
-        if (e && typeof e.reason === "string" && e.reason.trim() !== "" && typeof e.by === "string" && typeof e.at === "string" && !Number.isNaN(Date.parse(e.at))) {
-          const end = parseStoredEnd(e.end);
-          ok[id] = { reason: e.reason, by: e.by, at: e.at, ...(typeof e.n === "string" ? { n: e.n } : {}), ...(end ? { end } : {}) };
+      const raw: unknown = JSON.parse(this.store.setting(key) ?? "{}");
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        for (const [id, entry] of Object.entries(raw as Record<string, unknown>)) {
+          if (!entry || typeof entry !== "object") continue;
+          const record = entry as Record<string, unknown>;
+          const { by, at } = record;
+          if (typeof by !== "string" || typeof at !== "string" || Number.isNaN(Date.parse(at))) continue;
+          const value = decode(record, { at, by });
+          if (value !== undefined) values[id] = value;
         }
       }
-      return ok;
     } catch {
-      return {};
+      values = {};
     }
+    if (stamp !== null) {
+      cache.stamp = stamp;
+      cache.values = values;
+    }
+    return values;
   }
   /** True once a dated end has passed. An event end, or no end, never passes by time. */
   private holdExpired(h: Hold, nowMs: number): boolean {
@@ -1665,29 +1674,9 @@ export class Service {
   }
   // ---- later: mk sets an open card aside to do after the fast ones. Kept in one settings_kv value keyed by task id
   // (no schema change). Unlike a hold it never refuses a pick and it is mk's own choice; ruling the card clears it.
-  private laterCache: { stamp: string; laters: Record<string, Later> } | undefined;
+  private readonly laterCache: CardMarks<Later> = { stamp: null, values: {} };
   private readLaters(): Record<string, Later> {
-    const stamp = this.store.settingsStamp();
-    if (stamp === null) return this.parseLaters();
-    if (this.laterCache?.stamp === stamp) return this.laterCache.laters;
-    const laters = this.parseLaters();
-    this.laterCache = { stamp, laters };
-    return laters;
-  }
-  private parseLaters(): Record<string, Later> {
-    try {
-      const v = JSON.parse(this.store.setting("later") ?? "{}");
-      if (!v || typeof v !== "object" || Array.isArray(v)) return {};
-      // Fail open: an entry without a writer and a readable time is not a Later.
-      const ok: Record<string, Later> = {};
-      for (const [id, l] of Object.entries(v as Record<string, unknown>)) {
-        const e = l as { at?: unknown; by?: unknown } | null;
-        if (e && typeof e.by === "string" && typeof e.at === "string" && !Number.isNaN(Date.parse(e.at))) ok[id] = { at: e.at, by: e.by };
-      }
-      return ok;
-    } catch {
-      return {};
-    }
+    return this.readCardMarks("later", this.laterCache, (_entry, mark) => mark);
   }
   laters(): Record<string, Later> {
     return Object.fromEntries(Object.entries(this.readLaters()).map(([id, l]) => [id, { ...l }]));
@@ -2204,13 +2193,13 @@ export class Service {
     if ("unavailable" in ev) return ev.unavailable;
     if (!latest.withdrawn_at) {
       if (!ev.ok) this.invalidate(latest, ev.reason, ev.routing);
-      else if (ev.fp !== latest.card_fp) this.replaceGeneration(task, ev, latest);
+      else if (ev.fp !== latest.card_fp) this.advanceGeneration(task, ev, latest, "replace");
       else if (row.state !== "open") this.store.atomically(() => {
         const current = this.currentGeneration(task.id);
         if (current?.id === latest.id && !current.resolved_at) this.patchCard(task.id, { state: "open", display_reason: null });
       });
     } else if (ev.ok) {
-      this.reopenGeneration(task, ev, latest); // T5
+      this.advanceGeneration(task, ev, latest, "reopen"); // T5
     }
     // A closed card that is still invalid stays closed with its first reason.
   }
@@ -2455,41 +2444,31 @@ export class Service {
     });
   }
 
-  /** T3: a valid edit with a new H5 fingerprint before any pick. A refused replacement falls back to T4 in the same transaction. */
-  private replaceGeneration(task: Task, ev: { card: Card; thread: string; fp: string }, latest: Row): void {
-    let filed: string | null = null;
-    this.store.atomically(() => {
+  /** T3 supersedes an open ask. T5 reopens a closed card without a predecessor. */
+  private advanceGeneration(task: Task, ev: { card: Card; thread: string; fp: string }, latest: Row, change: "replace" | "reopen"): void {
+    const filed = this.store.atomically(() => {
       const current = this.currentGeneration(task.id);
       if (current?.id !== latest.id || current.resolved_at) return;
       const n = Number(latest.generation) + 1;
-      const input = this.genInput(task, ev.card, ev.thread, ev.fp, n, latest.id, { project_root: String(latest.project_root), root_dev: String(latest.root_dev), root_ino: String(latest.root_ino), root_fsid: latest.root_fsid == null ? null : String(latest.root_fsid) });
-      const res = this.store.insertReplacement(input, "replace");
-      if (!res.ok) {
-        this.invalidate(latest, `replacement refused: ${"reason" in res ? res.reason : "request id in use"}`);
-        return;
+      const input = this.genInput(task, ev.card, ev.thread, ev.fp, n, change === "replace" ? latest.id : null, {
+        project_root: String(latest.project_root), root_dev: String(latest.root_dev),
+        root_ino: String(latest.root_ino), root_fsid: latest.root_fsid == null ? null : String(latest.root_fsid),
+      });
+      if (change === "replace") {
+        const res = this.store.insertReplacement(input, "replace");
+        if (!res.ok) {
+          // T4 runs in the same transaction as the refused replacement.
+          this.invalidate(latest, `replacement refused: ${"reason" in res ? res.reason : "request id in use"}`);
+          return;
+        }
+      } else if (!this.store.insertDecision(input).inserted) {
+        throw new Error(`card generation ${input.id} request id is in use`);
       }
       this.snapshotCard(input.id, ev.card);
       this.markOpen(task.id);
-      filed = input.id;
+      return input.id;
     });
     // A later generation pushes only when no earlier one did (the first push failed, or there was none).
-    if (filed) this.pushFor(filed);
-  }
-
-  /** T5: a closed card with no pick that is valid again opens g n+1 with no predecessor. */
-  private reopenGeneration(task: Task, ev: { card: Card; thread: string; fp: string }, latest: Row): void {
-    let filed: string | null = null;
-    this.store.atomically(() => {
-      const current = this.currentGeneration(task.id);
-      if (current?.id !== latest.id || current.resolved_at) return;
-      const n = Number(latest.generation) + 1;
-      const input = this.genInput(task, ev.card, ev.thread, ev.fp, n, null, { project_root: String(latest.project_root), root_dev: String(latest.root_dev), root_ino: String(latest.root_ino), root_fsid: latest.root_fsid == null ? null : String(latest.root_fsid) });
-      const res = this.store.insertDecision(input);
-      if (!res.inserted) throw new Error(`card generation ${input.id} request id is in use`);
-      this.snapshotCard(input.id, ev.card);
-      this.markOpen(task.id);
-      filed = input.id;
-    });
     if (filed) this.pushFor(filed);
   }
 

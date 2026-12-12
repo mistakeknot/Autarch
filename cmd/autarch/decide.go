@@ -74,13 +74,12 @@ func buildAsk(raw []byte, thread, asker, projectRoot, project string, defaultPro
 	}
 	m["asker"] = asker
 	if asker != "mycroft" {
-		if t, ok := m["thread"].(string); ok && t != "" && thread != "" && t != thread {
+		requestThread, _ := m["thread"].(string)
+		if requestThread != "" && thread != "" && requestThread != thread {
 			return homeask.Ask{}, &usageError{"thread in the request conflicts with the caller's thread"}
 		}
 		if thread == "" {
-			if t, ok := m["thread"].(string); ok {
-				thread = t
-			}
+			thread = requestThread
 		}
 		if thread == "" {
 			return homeask.Ask{}, &usageError{"a thread is required: pass --thread or run inside a bb thread"}

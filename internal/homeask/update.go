@@ -3,11 +3,11 @@ package homeask
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -64,83 +64,46 @@ func (f *CardFiler) fileOrUpdateCard(ctx context.Context, req CardRequest, super
 		return CardResult{}, err
 	}
 	defer unlock()
-	var candidates []shown
+	var candidates []cardCandidate
 	if supersedes != "" {
-		s, e := f.show(ctx, supersedes)
-		if e != nil {
-			if errors.Is(e, errTaskGone) {
-				return CardResult{}, errors.Join(errNoCardWritten, fmt.Errorf("%w: --supersedes card unavailable: %v", ErrInvalid, e))
-			}
-			return CardResult{}, e
+		s, err := f.show(ctx, supersedes)
+		if errors.Is(err, errTaskGone) {
+			return CardResult{}, errors.Join(errNoCardWritten, fmt.Errorf("%w: --supersedes card unavailable: %v", ErrInvalid, err))
 		}
-		candidates = append(candidates, s)
-	} else {
-		encodedKey, _ := json.Marshal(key)
-		searchText := string(encodedKey[1 : len(encodedKey)-1])
-		cursor := ""
-		seen := map[string]bool{}
-		for page := 0; ; page++ {
-			if page >= maxPages {
-				return CardResult{}, fmt.Errorf("%w: tasks search did not finish", ErrHomeDown)
-			}
-			args := []string{"tasks", "list", "--status", searchStatuses, "--project", project, "--search", searchText, "--limit", pageLimit, "--json"}
-			if cursor != "" {
-				args = append(args, "--cursor", cursor)
-			}
-			var rows struct {
-				Tasks      []taskRow
-				NextCursor *string
-			}
-			if err = f.call(ctx, "", &rows, args...); err != nil {
-				return CardResult{}, err
-			}
-			for _, r := range rows.Tasks {
-				s, e := f.show(ctx, r.ID)
-				if errors.Is(e, errTaskGone) {
-					continue
-				}
-				if e != nil {
-					return CardResult{}, e
-				}
-				c, e := ParseCard(s.Task.Description)
-				if e != nil {
-					continue
-				}
-				if c.Ask["ask_key"] == key && s.Task.ProjectID == project {
-					candidates = append(candidates, s)
-				}
-			}
-			if rows.NextCursor == nil || *rows.NextCursor == "" {
-				break
-			}
-			cursor = *rows.NextCursor
-			if seen[cursor] {
-				return CardResult{}, fmt.Errorf("%w: tasks cursor did not advance", ErrHomeDown)
-			}
-			seen[cursor] = true
+		if err != nil {
+			return CardResult{}, err
 		}
-	}
-	var closed *taskRow
-	for _, s := range candidates {
-		c, e := ParseCard(s.Task.Description)
-		if e != nil || c.Pull != "" || s.Task.ProjectID != project {
+		c, err := ParseCard(s.Task.Description)
+		if err != nil {
 			return CardResult{}, errors.Join(errNoCardWritten, fmt.Errorf("%w: --supersedes must name a Home card in the same project", ErrInvalid))
 		}
+		candidates = append(candidates, cardCandidate{shown: s, card: c})
+	} else {
+		for s, err := range f.cardsWithAskKey(ctx, project, key) {
+			if err != nil {
+				return CardResult{}, err
+			}
+			if s.Task.ProjectID == project {
+				candidates = append(candidates, s)
+			}
+		}
+	}
+	fresh, _ := ParseCard(desc)
+	var closed *taskRow
+	for _, s := range candidates {
+		c := s.card
+		if c.Pull != "" || s.Task.ProjectID != project {
+			return CardResult{}, errors.Join(errNoCardWritten, fmt.Errorf("%w: --supersedes must name a Home card in the same project", ErrInvalid))
+		}
+		var e error
 		// Preserve Home's immutable registry identity, even for --supersedes.
-		fresh, _ := ParseCard(desc)
 		edited := strings.Replace(desc, fmt.Sprintf("Request: %s sha256:%s", fresh.Request.Key, fresh.Request.Identity), fmt.Sprintf("Request: %s sha256:%s", c.Request.Key, c.Request.Identity), 1)
 		unchanged := descriptionWithoutEvidence(edited) == descriptionWithoutEvidence(s.Task.Description) && req.Title == s.Task.Title
 		// An exit-4 filing may not be indexed by Home until its first routing
 		// comment exists. Repair via replay, using the candidate's persisted key
 		// before asking Home for its state. A matching ask_key alone never
 		// authorizes a caller to claim an unrouted card.
-		agent := false
-		for _, cm := range s.Comments {
-			if cm.Kind == "agent" {
-				agent = true
-				break
-			}
-		}
+		agent := slices.ContainsFunc(s.Comments, func(c Comment) bool { return c.Kind == "agent" })
 		repaired := false
 		if !agent && supersedes == "" && s.Task.Status != "done" && s.Task.Status != "canceled" {
 			matches := c.Request.Key == req.Key && c.Request.Identity == ident
@@ -176,8 +139,7 @@ func (f *CardFiler) fileOrUpdateCard(ctx context.Context, req CardRequest, super
 				return CardResult{}, fmt.Errorf("read card before edit: %w", e)
 			}
 		}
-		picked := v.State == "ruled" || v.DecisionState == "ruled" || v.DecisionState == "picked"
-		if picked {
+		if v.picked() {
 			return CardResult{}, errors.Join(errNoCardWritten, fmt.Errorf("%w: card %s", ErrAlreadyRuled, s.Task.ID))
 		}
 		if recent, unreadable := f.recentPick(s.Comments); recent && sameDecision(req, c) {
@@ -284,7 +246,7 @@ func (f *CardFiler) fileOrUpdateCard(ctx context.Context, req CardRequest, super
 		if readErr != nil {
 			return CardResult{}, fmt.Errorf("%w: card %s updated but Home could not confirm its ruling state: %v", ErrOutcomeUnknown, s.Task.ID, readErr)
 		}
-		if after.State == "ruled" || after.DecisionState == "ruled" || after.DecisionState == "picked" {
+		if after.picked() {
 			return CardResult{}, fmt.Errorf("%w: card %s was updated while a pick was recorded; inspect the card before further edits", ErrAlreadyRuled, s.Task.ID)
 		}
 		if after.State == "closed" {
@@ -299,6 +261,10 @@ func (f *CardFiler) fileOrUpdateCard(ctx context.Context, req CardRequest, super
 		req.Key = refileRequestKey(req.Thread, ident, closed.ID)
 	}
 	return f.fileCardReadback(ctx, req)
+}
+
+func (v CardView) picked() bool {
+	return v.State == "ruled" || v.DecisionState == "ruled" || v.DecisionState == "picked"
 }
 
 // refileRequestKey binds the new generation to its filing thread and the closed
