@@ -90,6 +90,7 @@ Available tools:
 	root.AddCommand(mcpCmd())
 	root.AddCommand(decideCmd())
 	root.AddCommand(needsMkCmd())
+	root.AddCommand(citadelTriageCmd())
 	root.AddCommand(versionCmd())
 
 	if err := root.Execute(); err != nil {
