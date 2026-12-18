@@ -5,6 +5,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { type UpdateCaller, QUALIFICATION_REF_ERROR, UNKNOWN_CALLER, normalizeCaller, validQualificationRef } from "./updateprov";
 
 /** The systemd user units that run the update runner; the panel names them when a request looks stuck. */
 export const UPDATE_UNIT = "autarch-home-update.service";
@@ -30,9 +31,23 @@ export interface UpdateResult {
   finished_at: string;
   message: string;
 }
+/**
+ * The stored request row. `caller` and `migration_qualification_ref` are forward-only: rows written
+ * before they existed have neither and decode with an unknown caller and no reference. The reference
+ * is opaque (never checked as an approval) and stays in the row for the runner; it is not shown back.
+ */
 export interface UpdateRequest {
   sha: string;
   clicked_at: string;
+  caller: UpdateCaller;
+  migration_qualification_ref?: string;
+}
+/** What the panel receives: the stored request without the raw reference, only whether one was given. */
+export interface UpdateRequestView {
+  sha: string;
+  clicked_at: string;
+  caller: UpdateCaller;
+  has_qualification_ref: boolean;
 }
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -69,7 +84,11 @@ export function parseRequest(raw: string | undefined): UpdateRequest | null {
   if (!raw) return null;
   try {
     const v = JSON.parse(raw) as Record<string, unknown>;
-    if (v && str(v.sha, 40) && SHA.test(v.sha) && str(v.clicked_at, 40)) return { sha: v.sha, clicked_at: v.clicked_at };
+    if (v && str(v.sha, 40) && SHA.test(v.sha) && str(v.clicked_at, 40)) {
+      const req: UpdateRequest = { sha: v.sha, clicked_at: v.clicked_at, caller: normalizeCaller(v.caller) };
+      if (validQualificationRef(v.migration_qualification_ref)) req.migration_qualification_ref = v.migration_qualification_ref;
+      return req;
+    }
   } catch {
     /* none */
   }
@@ -141,7 +160,7 @@ export interface UpdateEnv {
 export interface UpdateInfo {
   status: UpdateStatus | null;
   result: UpdateResult | null;
-  request: UpdateRequest | null;
+  request: UpdateRequestView | null;
   /** True when a newer main exists, no request is waiting for it and it is not already installed (a failed run stays available to retry). */
   available: boolean;
   pending: boolean;
@@ -168,16 +187,22 @@ export function updateInfo(dir: string, requestRaw: string | undefined, env: Upd
   // A successful result for the latest commit settles it even if status.json has not caught up yet (a status checked after the result wins).
   const installedNow = result !== null && result.ok && status !== null && result.sha === status.latest && Date.parse(result.finished_at) > Date.parse(status.checked_at);
   const interval_ms = checkIntervalMs(env.timerFile ?? defaultTimerFile());
-  return { status, result, request, available: newer && !pending && !installedNow, pending, now: env.now, interval_ms, busy: pending && runnerBusy(join(dir, "lock"), env.procLocks), log_path: join(dir, "runner.log"), unit: UPDATE_UNIT };
+  const view: UpdateRequestView | null = request && { sha: request.sha, clicked_at: request.clicked_at, caller: request.caller, has_qualification_ref: request.migration_qualification_ref !== undefined };
+  return { status, result, request: view, available: newer && !pending && !installedNow, pending, now: env.now, interval_ms, busy: pending && runnerBusy(join(dir, "lock"), env.procLocks), log_path: join(dir, "runner.log"), unit: UPDATE_UNIT };
 }
 
 export type RequestOutcome = { ok: true; request: UpdateRequest } | { ok: false; error: string };
 
-/** Validate a click against the runner's status; the caller stores the returned row. */
-export function checkRequest(info: UpdateInfo, sha: string, at: string): RequestOutcome {
+/**
+ * Validate a click against the runner's status; the caller stores the returned row. `caller` is what
+ * the host attested for this RPC (never anything the request said) and `ref` the optional opaque
+ * qualification reference; an invalid reference rejects the click without echoing it.
+ */
+export function checkRequest(info: UpdateInfo, sha: string, at: string, caller: UpdateCaller = UNKNOWN_CALLER, ref?: string): RequestOutcome {
   if (!SHA.test(sha)) return { ok: false, error: "not a full commit sha" };
+  if (ref !== undefined && !validQualificationRef(ref)) return { ok: false, error: QUALIFICATION_REF_ERROR };
   if (!info.status) return { ok: false, error: "no update status from the runner" };
   if (info.pending) return { ok: false, error: "an update is already requested" };
   if (!info.available || sha !== info.status.latest) return { ok: false, error: "that is not the latest commit offered" };
-  return { ok: true, request: { sha, clicked_at: at } };
+  return { ok: true, request: { sha, clicked_at: at, caller, ...(ref !== undefined ? { migration_qualification_ref: ref } : {}) } };
 }

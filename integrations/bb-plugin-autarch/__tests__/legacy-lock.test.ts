@@ -603,8 +603,9 @@ describe("the legacy scripts differ from the b05ebaf baseline only by the lock w
       expect(count(now, "redundant-enable skip")).toBe(skipBlocks);   // additive: a stand-in bb answers the unchanged enable line when the plugin already runs
       expect(count(now, "find status")).toBe(findBlocks);   // additive: a walk of the target before the unchanged scan loop refuses when find fails
       expect(count(now, "rollback commit record")).toBe(recordBlocks);
+      expect(count(now, "update provenance")).toBe(file === "install-home-your-move.sh" ? 2 : 0);   // additive: the caller / reference report line and its one call
       if (file === "home-ui.sh") expect(now.match(/^\s*stamp_warning\(\)/gm)).toHaveLength(1);
-      const rest = strip(strip(strip(strip(strip(strip(strip(strip(now, "shared destination lock"), "installed.sha write"), "--engine tool"), "disabled-plugin export"), "install-error recheck"), "redundant-enable skip"), "find status"), "rollback commit record");
+      const rest = strip(strip(strip(strip(strip(strip(strip(strip(strip(now, "shared destination lock"), "installed.sha write"), "--engine tool"), "disabled-plugin export"), "install-error recheck"), "redundant-enable skip"), "find status"), "rollback commit record"), "update provenance");
       const normalized = strip(rest, "CLI transaction")
         .replace('( install_build "$PREV" ) || PLUGIN_ROLLBACK_FAILED=1', 'install_build "$PREV" || exit 5')
         .replace('( install_build "$(cat "$BK/previous-source.txt")" )', 'install_build "$(cat "$BK/previous-source.txt")"')
