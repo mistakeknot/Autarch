@@ -60,15 +60,15 @@ func TestCitadelTriageCmdMarkdownYAMLJSONParityAndAllFieldMutants(t *testing.T) 
 	// Covers: owner, priority (unquoted), security ("true"), urgent (bool), long body >1200B,
 	// AND kills all 6 TT-1 mutants: asking_thread, thread_id, decision_state, blocker_key, scope, created_at vs ruled_at!
 	mdCards := map[string]string{
-		"1.md": "---\ncard_key: \"PROJ-1\"\nasking_thread: \"thr-shared\"\nsubject: \"plain alpha\"\ncreated_at: \"2026-12-17T08:10:00Z\"\nruled_at: \"2026-12-17T10:00:00Z\"\n---\nbody\n",
-		"2.md": "---\ncard_key: \"PROJ-2\"\nasking_thread: \"thr-shared\"\nsubject: \"plain beta\"\ncreated_at: \"2026-12-17T08:20:00Z\"\n---\nbody\n",
-		"3.md": "---\ncard_key: \"PROJ-3\"\nthread_id: \"thr-tid\"\nsubject: \"plain gamma\"\nscope: custom-a\ndecision_state: parked\ncreated_at: \"2026-12-17T08:25:00Z\"\n---\nbody\n",
-		"4.md": "---\ncard_key: \"PROJ-4\"\nthread_id: \"thr-tid\"\nsubject: \"plain delta\"\nscope: custom-b\ndecision_state: parked\ncreated_at: \"2026-12-17T08:30:00Z\"\n---\nbody\n",
-		"5.md": "---\ncard_key: \"PROJ-5\"\nthread_id: \"thr-tid\"\nsubject: \"plain eps\"\nscope: custom-b\ndecision_state: ready\ncreated_at: \"2026-12-17T08:35:00Z\"\n---\nbody\n",
-		"6.md": "---\ncard_key: \"PROJ-6\"\nblocker_key: \"shared-blk\"\nsubject: \"unrelated one\"\ncreated_at: \"2026-12-17T08:40:00Z\"\n---\nbody\n",
-		"7.md": "---\ncard_key: \"PROJ-7\"\nblocker_key: \"shared-blk\"\nsubject: \"unrelated two\"\ncreated_at: \"2026-12-17T08:45:00Z\"\n---\nbody\n",
-		"8.md": "---\ncard_key: \"PROJ-8\"\nsubject: \"plain\"\npriority: urgent\ncreated_at: \"2026-12-17T10:00:00Z\"\n---\nbody\n",
-		"9.md": "---\ncard_key: \"PROJ-9\"\nsubject: \"plain\"\nsecurity: \"true\"\ncreated_at: \"2026-12-17T11:00:00Z\"\n---\nbody\n",
+		"1.md":  "---\ncard_key: \"PROJ-1\"\nasking_thread: \"thr-shared\"\nsubject: \"plain alpha\"\ncreated_at: \"2026-12-17T08:10:00Z\"\nruled_at: \"2026-12-17T10:00:00Z\"\n---\nbody\n",
+		"2.md":  "---\ncard_key: \"PROJ-2\"\nasking_thread: \"thr-shared\"\nsubject: \"plain beta\"\ncreated_at: \"2026-12-17T08:20:00Z\"\n---\nbody\n",
+		"3.md":  "---\ncard_key: \"PROJ-3\"\nthread_id: \"thr-tid\"\nsubject: \"plain gamma\"\nscope: custom-a\ndecision_state: parked\ncreated_at: \"2026-12-17T08:25:00Z\"\n---\nbody\n",
+		"4.md":  "---\ncard_key: \"PROJ-4\"\nthread_id: \"thr-tid\"\nsubject: \"plain delta\"\nscope: custom-b\ndecision_state: parked\ncreated_at: \"2026-12-17T08:30:00Z\"\n---\nbody\n",
+		"5.md":  "---\ncard_key: \"PROJ-5\"\nthread_id: \"thr-tid\"\nsubject: \"plain eps\"\nscope: custom-b\ndecision_state: ready\ncreated_at: \"2026-12-17T08:35:00Z\"\n---\nbody\n",
+		"6.md":  "---\ncard_key: \"PROJ-6\"\nblocker_key: \"shared-blk\"\nsubject: \"unrelated one\"\ncreated_at: \"2026-12-17T08:40:00Z\"\n---\nbody\n",
+		"7.md":  "---\ncard_key: \"PROJ-7\"\nblocker_key: \"shared-blk\"\nsubject: \"unrelated two\"\ncreated_at: \"2026-12-17T08:45:00Z\"\n---\nbody\n",
+		"8.md":  "---\ncard_key: \"PROJ-8\"\nsubject: \"plain\"\npriority: urgent\ncreated_at: \"2026-12-17T10:00:00Z\"\n---\nbody\n",
+		"9.md":  "---\ncard_key: \"PROJ-9\"\nsubject: \"plain\"\nsecurity: \"true\"\ncreated_at: \"2026-12-17T11:00:00Z\"\n---\nbody\n",
 		"10.md": "---\ncard_key: \"PROJ-10\"\nsubject: \"plain\"\nurgent: true\ncreated_at: \"2026-12-17T12:00:00Z\"\n---\nbody\n",
 		"11.md": "---\ncard_key: \"PROJ-11\"\nsubject: \"plain\"\ncreated_at: \"2026-12-17T13:00:00Z\"\n---\n" + strings.Repeat("x", 1250) + "\nSecurity incident: keys exposed\n",
 	}
@@ -242,8 +242,8 @@ func TestCitadelTriageCmdDeliveredPromptReconciliationAndFailClosedInputs(t *tes
 
 	// 4. Undated, quoted zero-time, unparseable-date, and future-date Markdown cards MUST fail closed (Astra T2, Opus TN-3).
 	for name, body := range map[string]string{
-		"undated_md":   "---\ncard_key: \"P-1\"\nsubject: \"urgent\"\nsecurity: true\n---\nbody\n",
-		"bad_date_md":  "---\ncard_key: \"P-2\"\nsubject: \"x\"\nruled_at: \"not-a-date\"\n---\nbody\n",
+		"undated_md":      "---\ncard_key: \"P-1\"\nsubject: \"urgent\"\nsecurity: true\n---\nbody\n",
+		"bad_date_md":     "---\ncard_key: \"P-2\"\nsubject: \"x\"\nruled_at: \"not-a-date\"\n---\nbody\n",
 		"zero_date_md":    "---\ncard_key: \"P-3\"\nsubject: \"x\"\ncreated_at: \"0001-01-01T00:00:00Z\"\n---\nbody\n",
 		"null_created_md": "---\nid: a\ncreated_at: null\nruled_at: \"2026-12-17T09:15:00Z\"\nsubject: \"x\"\n---\nbody\n",
 		"future_md":       "---\ncard_key: \"P-4\"\nsubject: \"x\"\ncreated_at: \"2206-12-17T09:00:00Z\"\n---\nbody\n",
