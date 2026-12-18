@@ -5,10 +5,12 @@
 //     while collapsing non-urgent notifications into scheduled catch-up windows,
 //     without ever assigning any card to a slot earlier than its creation time.
 //   - Inter-card human-minute proxy and distinct clock-hour load telemetry.
+//   - Shadow summaries that describe what the schedule would do, delivering nothing.
 package triage
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -30,6 +32,7 @@ type Card struct {
 	Priority      string     `json:"priority,omitempty"`
 	Security      bool       `json:"security,omitempty"`
 	Urgent        bool       `json:"urgent,omitempty"`
+	Tags          []string   `json:"tags,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
 	RuledAt       *time.Time `json:"ruled_at,omitempty"`
 }
@@ -113,20 +116,51 @@ func containsDigit(s string) bool {
 	return false
 }
 
-// IsImmediate returns true if a card must bypass digest batching and interrupt immediately.
-// Structured Security/Urgent/Priority fields are honored first, with a conservative
-// text fallback across the full Subject and Body for unclassified legacy cards.
-func IsImmediate(c Card) bool {
-	if c.Urgent || c.Security {
-		return true
+// immediateTags are the security-interrupt tags, in canonical priority order.
+var immediateTags = [...]string{"kev-exposed", "live-secret", "escrow-expiring", "signer-broken"}
+
+// HasImmediateTag returns the highest-priority security-interrupt tag on c.
+// Card tags are matched case-insensitively, ignoring surrounding whitespace.
+func HasImmediateTag(c Card) (string, bool) {
+	for _, want := range immediateTags {
+		for _, tag := range c.Tags {
+			if strings.ToLower(strings.TrimSpace(tag)) == want {
+				return want, true
+			}
+		}
 	}
-	switch strings.ToLower(strings.TrimSpace(c.Priority)) {
+	return "", false
+}
+
+// ImmediateReason names why c must interrupt immediately, or returns "" if it can
+// be batched. Security-interrupt tags and structured Security/Urgent/Priority
+// fields are honored first, with a conservative text fallback across the full
+// Subject and Body for unclassified legacy cards.
+func ImmediateReason(c Card) string {
+	if tag, ok := HasImmediateTag(c); ok {
+		return "tag:" + tag
+	}
+	if c.Security {
+		return "flag:security"
+	}
+	if c.Urgent {
+		return "flag:urgent"
+	}
+	switch p := strings.ToLower(strings.TrimSpace(c.Priority)); p {
 	case "urgent", "security", "critical", "sev0", "sev-0", "sev1", "sev-1", "p0", "p1":
-		return true
+		return "priority:" + p
 	case "normal", "low", "routine":
-		return false
+		return ""
 	}
-	return urgentRe.MatchString(c.Subject) || urgentRe.MatchString(c.Body)
+	if urgentRe.MatchString(c.Subject) || urgentRe.MatchString(c.Body) {
+		return "text"
+	}
+	return ""
+}
+
+// IsImmediate returns true if a card must bypass digest batching and interrupt immediately.
+func IsImmediate(c Card) bool {
+	return ImmediateReason(c) != ""
 }
 
 // GroupByEntity collapses contiguous cards for the same EntityKey that share the
@@ -420,4 +454,71 @@ func ComputeLoadMetrics(cards []Card, maxGap time.Duration) LoadMetrics {
 		DistinctClockHours: len(hours),
 		HumanMinutesProxy:  totalMins,
 	}
+}
+
+// ShadowSummary reports what triage would deliver, without delivering it.
+type ShadowSummary struct {
+	SchemaVersion         int            `json:"schema_version"`
+	Mode                  string         `json:"mode"`
+	GeneratedAt           time.Time      `json:"generated_at"`
+	Timezone              string         `json:"timezone"`
+	DigestHours           []int          `json:"digest_hours"`
+	RawCards              int            `json:"raw_cards"`
+	FilteredCards         int            `json:"filtered_cards"`
+	PreScheduleGroups     int            `json:"pre_schedule_groups"`
+	DeliveredPrompts      int            `json:"delivered_prompts"`
+	ReductionPct          float64        `json:"reduction_pct"`
+	DigestSlots           int            `json:"digest_slots"`
+	ImmediateSlots        int            `json:"immediate_slots"`
+	ImmediateCards        int            `json:"immediate_cards"`
+	BatchedCards          int            `json:"batched_cards"`
+	ImmediateByReason     map[string]int `json:"immediate_by_reason"`
+	RawClockHours         int            `json:"raw_clock_hours"`
+	HumanMinutesProxy     float64        `json:"human_minutes_proxy"`
+	EstimatedMinutesSaved float64        `json:"estimated_minutes_saved"`
+	Groups                []Group        `json:"groups,omitempty"`
+	Schedule              []DigestSlot   `json:"schedule,omitempty"`
+}
+
+// BuildShadowSummary summarizes one triage run. cards are the cards that were
+// grouped (after any filtering) and filteredCount is how many were dropped first.
+// EstimatedMinutesSaved is HumanMinutesProxy * ReductionPct / 100, never below
+// zero, rounded to two decimals: a projection, not a measurement.
+func BuildShadowSummary(cards []Card, filteredCount int, groups []Group, slots []DigestSlot, metrics LoadMetrics, refNow time.Time, tz string, digestHours []int) ShadowSummary {
+	s := ShadowSummary{
+		SchemaVersion:     1,
+		Mode:              "shadow",
+		GeneratedAt:       refNow.UTC(),
+		Timezone:          tz,
+		DigestHours:       normalizeDigestHours(digestHours),
+		RawCards:          len(cards),
+		FilteredCards:     filteredCount,
+		PreScheduleGroups: len(groups),
+		ImmediateByReason: make(map[string]int),
+		RawClockHours:     metrics.DistinctClockHours,
+		HumanMinutesProxy: metrics.HumanMinutesProxy,
+		Groups:            groups,
+		Schedule:          slots,
+	}
+	for _, slot := range slots {
+		s.DeliveredPrompts += len(slot.Groups)
+		if slot.Immediate {
+			s.ImmediateSlots++
+		} else {
+			s.DigestSlots++
+		}
+	}
+	for _, c := range cards {
+		if reason := ImmediateReason(c); reason != "" {
+			s.ImmediateCards++
+			s.ImmediateByReason[reason]++
+		}
+	}
+	s.BatchedCards = len(cards) - s.ImmediateCards
+	if len(cards) > 0 {
+		s.ReductionPct = 100.0 * float64(len(cards)-s.DeliveredPrompts) / float64(len(cards))
+	}
+	saved := metrics.HumanMinutesProxy * (s.ReductionPct / 100.0)
+	s.EstimatedMinutesSaved = math.Max(0, math.Round(saved*100)/100)
+	return s
 }

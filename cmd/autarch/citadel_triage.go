@@ -30,6 +30,9 @@ type triageReport struct {
 	ImmediateSlots    int                 `json:"immediate_slots"`
 	RawClockHours     int                 `json:"raw_clock_hours"`
 	HumanMinutesProxy float64             `json:"human_minutes_proxy"`
+	ImmediateCards    int                 `json:"immediate_cards"`
+	BatchedCards      int                 `json:"batched_cards"`
+	ImmediateByReason map[string]int      `json:"immediate_by_reason,omitempty"`
 	Groups            []triage.Group      `json:"groups,omitempty"`
 	Schedule          []triage.DigestSlot `json:"schedule,omitempty"`
 }
@@ -45,6 +48,7 @@ func citadelTriageCmd() *cobra.Command {
 		tzName      string
 		jsonOut     bool
 		includeBody bool
+		shadowOut   string
 	)
 
 	cmd := &cobra.Command{
@@ -67,7 +71,7 @@ func citadelTriageCmd() *cobra.Command {
 				refNow = parsedNow.UTC()
 			}
 
-			cards, filteredCount, err := loadTriageCards(dirPath, cardsJSON, since, refNow)
+			cards, filteredCount, loadedInputs, err := loadTriageCardsWithSources(dirPath, cardsJSON, since, refNow)
 			if err != nil {
 				return err
 			}
@@ -83,34 +87,33 @@ func citadelTriageCmd() *cobra.Command {
 			slots := triage.ScheduleDigest(groups, hours, loc)
 			metrics := triage.ComputeLoadMetrics(cards, 5*time.Minute)
 
-			var digestCount, immCount, deliveredPrompts int
-			for _, s := range slots {
-				deliveredPrompts += len(s.Groups)
-				if s.Immediate {
-					immCount++
-				} else {
-					digestCount++
-				}
-			}
-			redPct := 0.0
-			if len(cards) > 0 {
-				redPct = 100.0 * float64(len(cards)-deliveredPrompts) / float64(len(cards))
-			}
+			sum := triage.BuildShadowSummary(cards, filteredCount, groups, slots, metrics, refNow, loc.String(), hours)
 
 			rep := triageReport{
-				RawCards:          len(cards),
-				FilteredCards:     filteredCount,
-				PreScheduleGroups: len(groups),
-				GroupedPrompts:    deliveredPrompts,
-				ReductionPct:      redPct,
-				DigestSlots:       digestCount,
-				ImmediateSlots:    immCount,
-				RawClockHours:     metrics.DistinctClockHours,
-				HumanMinutesProxy: metrics.HumanMinutesProxy,
+				RawCards:          sum.RawCards,
+				FilteredCards:     sum.FilteredCards,
+				PreScheduleGroups: sum.PreScheduleGroups,
+				GroupedPrompts:    sum.DeliveredPrompts,
+				ReductionPct:      sum.ReductionPct,
+				DigestSlots:       sum.DigestSlots,
+				ImmediateSlots:    sum.ImmediateSlots,
+				RawClockHours:     sum.RawClockHours,
+				HumanMinutesProxy: sum.HumanMinutesProxy,
+				ImmediateCards:    sum.ImmediateCards,
+				BatchedCards:      sum.BatchedCards,
+				ImmediateByReason: sum.ImmediateByReason,
 			}
 			if includeBody {
 				rep.Groups = groups
 				rep.Schedule = slots
+			}
+			if cmd.Flags().Changed("shadow-out") {
+				if !includeBody {
+					sum.Groups, sum.Schedule = nil, nil
+				}
+				if err := writeShadowSummary(shadowOut, dirPath, loadedInputs, sum); err != nil {
+					return fmt.Errorf("shadow-out: %w", err)
+				}
 			}
 
 			if jsonOut {
@@ -134,7 +137,167 @@ func citadelTriageCmd() *cobra.Command {
 	cmd.Flags().StringVar(&tzName, "tz", "UTC", "IANA timezone for daily digest windows (default UTC)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Emit structured JSON output")
 	cmd.Flags().BoolVar(&includeBody, "verbose", false, "Include full groups and schedule in JSON output")
+	cmd.Flags().StringVar(&shadowOut, "shadow-out", "", "Also write a shadow-mode summary (mode 0600) to this file; delivers nothing")
 	return cmd
+}
+
+// writeShadowSummary atomically writes sum to path with mode 0600. It rejects
+// trailing directory separators, leaf symlinks, non-regular destinations, and
+// any file loaded as a triage input (including through symlink aliases).
+// Parent symlinks (such as /tmp -> /private/tmp on macOS) are resolved once
+// before creating missing subdirectories (mode 0700) and atomically renaming
+// the temp file inside the resolved physical directory.
+func writeShadowSummary(rawPath, dirPath string, loadedInputs []os.FileInfo, sum triage.ShadowSummary) (err error) {
+	if strings.TrimSpace(rawPath) == "" {
+		return errors.New("destination path must not be empty")
+	}
+	if strings.HasSuffix(rawPath, "/") || strings.HasSuffix(rawPath, string(os.PathSeparator)) {
+		return fmt.Errorf("destination %q must be a file path, not a directory path", rawPath)
+	}
+	cleanPath := filepath.Clean(rawPath)
+	base := filepath.Base(cleanPath)
+	if base == "." || base == ".." || base == string(os.PathSeparator) || base == "" {
+		return fmt.Errorf("destination %q must name a file", rawPath)
+	}
+	if err := checkShadowDestination(cleanPath); err != nil {
+		return err
+	}
+	resolvedParent, err := resolveShadowParent(filepath.Dir(cleanPath))
+	if err != nil {
+		return err
+	}
+	dest := filepath.Join(resolvedParent, base)
+	if err := checkShadowDestination(dest); err != nil {
+		return err
+	}
+	if err := checkShadowNotInput(dest, resolvedParent, dirPath, loadedInputs); err != nil {
+		return err
+	}
+
+	raw, err := json.MarshalIndent(sum, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(resolvedParent, ".shadow-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(append(raw, '\n')); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := checkShadowDestination(dest); err != nil {
+		return err
+	}
+	if err := checkShadowNotInput(dest, resolvedParent, dirPath, loadedInputs); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), dest)
+}
+
+// resolveShadowParent resolves symlinks on the deepest existing ancestor of
+// parent, ensures it is a directory, creates any missing child directories with
+// mode 0700, and returns the resolved physical parent directory.
+func resolveShadowParent(parent string) (string, error) {
+	absParent, err := filepath.Abs(parent)
+	if err != nil {
+		return "", err
+	}
+	cur := absParent
+	var tail []string
+	for {
+		_, err := os.Lstat(cur)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		next := filepath.Dir(cur)
+		if next == cur {
+			return "", err
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = next
+	}
+	resolved, err := filepath.EvalSymlinks(cur)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("parent %q is not a directory", parent)
+	}
+	for i := len(tail) - 1; i >= 0; i-- {
+		resolved = filepath.Join(resolved, tail[i])
+		if err := os.Mkdir(resolved, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	resolved, err = filepath.EvalSymlinks(resolved)
+	if err != nil {
+		return "", err
+	}
+	info, err = os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("parent %q is not a directory", parent)
+	}
+	return resolved, nil
+}
+
+func checkShadowNotInput(dest, resolvedParent, dirPath string, loadedInputs []os.FileInfo) error {
+	if info, err := os.Lstat(dest); err == nil {
+		for _, in := range loadedInputs {
+			if os.SameFile(info, in) {
+				return fmt.Errorf("destination %q matches a loaded triage input", dest)
+			}
+		}
+	}
+	if dirPath != "" && strings.HasSuffix(dest, ".md") && sameFile(resolvedParent, dirPath) {
+		return fmt.Errorf("destination %q is a card file in --dir", dest)
+	}
+	return nil
+}
+
+// checkShadowDestination accepts only a missing path or an existing regular file.
+func checkShadowDestination(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("destination %q exists and is not a regular file (%s)", path, info.Mode())
+	}
+	return nil
+}
+
+func sameFile(a, b string) bool {
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
 }
 
 func parseDigestHours(raw string) ([]int, error) {
@@ -188,24 +351,56 @@ func normalizeCardDefaults(c *triage.Card) {
 }
 
 func loadTriageCards(dirPath, cardsJSON string, since time.Duration, refNow time.Time) ([]triage.Card, int, error) {
+	cards, filtered, _, err := loadTriageCardsWithSources(dirPath, cardsJSON, since, refNow)
+	return cards, filtered, err
+}
+
+func parseJSONStringList(raw json.RawMessage) ([]string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	var elems []json.RawMessage
+	if err := json.Unmarshal(trimmed, &elems); err != nil {
+		return nil, fmt.Errorf("must be a list of strings: %w", err)
+	}
+	out := make([]string, 0, len(elems))
+	for i, elem := range elems {
+		et := bytes.TrimSpace(elem)
+		if len(et) == 0 || et[0] != '"' {
+			return nil, fmt.Errorf("element %d must be a string", i)
+		}
+		var s string
+		if err := json.Unmarshal(et, &s); err != nil {
+			return nil, fmt.Errorf("element %d must be a string: %w", i, err)
+		}
+		out = append(out, strings.TrimSpace(s))
+	}
+	return out, nil
+}
+
+func loadTriageCardsWithSources(dirPath, cardsJSON string, since time.Duration, refNow time.Time) ([]triage.Card, int, []os.FileInfo, error) {
 	if (dirPath == "") == (cardsJSON == "") {
-		return nil, 0, errors.New("specify exactly one of --dir or --cards-json")
+		return nil, 0, nil, errors.New("specify exactly one of --dir or --cards-json")
 	}
 	maxAllowedTs := refNow.UTC().Add(maxFutureCardClockSkew)
 	var cards []triage.Card
+	var loadedInputs []os.FileInfo
 
 	if cardsJSON != "" {
+		if info, err := os.Stat(cardsJSON); err == nil {
+			loadedInputs = append(loadedInputs, info)
+		}
 		raw, err := os.ReadFile(cardsJSON)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-			return nil, 0, errors.New("parse cards-json: input must be a non-null JSON array")
+			return nil, 0, nil, errors.New("parse cards-json: input must be a non-null JSON array")
 		}
-		// Decode via json.RawMessage for CreatedAt so key presence is tracked separately from
-		// explicit null ("created_at": null) or zero ("0001-01-01T00:00:00Z"); fallback to ruled_at
-		// is strictly reserved for an absent created_at key (Astra T2).
+		// Decode via json.RawMessage for CreatedAt and Tags so explicit null or
+		// non-string elements are validated identically to YAML frontmatter.
 		type jsonCardInput struct {
 			ID            string          `json:"id"`
 			Key           string          `json:"key"`
@@ -220,6 +415,7 @@ func loadTriageCards(dirPath, cardsJSON string, since time.Duration, refNow time
 			Priority      string          `json:"priority"`
 			Security      bool            `json:"security"`
 			Urgent        bool            `json:"urgent"`
+			Tags          json.RawMessage `json:"tags"`
 			CreatedAt     json.RawMessage `json:"created_at"`
 			RuledAt       *time.Time      `json:"ruled_at"`
 		}
@@ -227,29 +423,34 @@ func loadTriageCards(dirPath, cardsJSON string, since time.Duration, refNow time
 		dec := json.NewDecoder(bytes.NewReader(trimmed))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&rawCards); err != nil {
-			return nil, 0, fmt.Errorf("parse cards-json: %w", err)
+			return nil, 0, nil, fmt.Errorf("parse cards-json: %w", err)
 		}
 		if rawCards == nil {
-			return nil, 0, errors.New("parse cards-json: decoded nil array")
+			return nil, 0, nil, errors.New("parse cards-json: decoded nil array")
 		}
 		var trailing any
 		if err := dec.Decode(&trailing); err != io.EOF {
 			if err == nil {
-				return nil, 0, errors.New("parse cards-json: trailing JSON value after array")
+				return nil, 0, nil, errors.New("parse cards-json: trailing JSON value after array")
 			}
-			return nil, 0, fmt.Errorf("parse cards-json: trailing data: %w", err)
+			return nil, 0, nil, fmt.Errorf("parse cards-json: trailing data: %w", err)
 		}
 		seenIDs := make(map[string]struct{}, len(rawCards))
 		cards = make([]triage.Card, 0, len(rawCards))
 		for i, rc := range rawCards {
 			id := strings.TrimSpace(rc.ID)
 			if id == "" {
-				return nil, 0, fmt.Errorf("cards-json[%d]: missing required non-blank id", i)
+				return nil, 0, nil, fmt.Errorf("cards-json[%d]: missing required non-blank id", i)
 			}
 			if _, dup := seenIDs[id]; dup {
-				return nil, 0, fmt.Errorf("cards-json[%d]: duplicate card id %q", i, id)
+				return nil, 0, nil, fmt.Errorf("cards-json[%d]: duplicate card id %q", i, id)
 			}
 			seenIDs[id] = struct{}{}
+
+			tags, err := parseJSONStringList(rc.Tags)
+			if err != nil {
+				return nil, 0, nil, fmt.Errorf("cards-json[%d] (%q): tags %w", i, id, err)
+			}
 
 			c := triage.Card{
 				ID:            id,
@@ -265,38 +466,39 @@ func loadTriageCards(dirPath, cardsJSON string, since time.Duration, refNow time
 				Priority:      rc.Priority,
 				Security:      rc.Security,
 				Urgent:        rc.Urgent,
+				Tags:          tags,
 			}
 
 			if rc.RuledAt != nil {
 				if rc.RuledAt.IsZero() {
-					return nil, 0, fmt.Errorf("cards-json[%d] (%q): ruled_at must not be zero timestamp", i, id)
+					return nil, 0, nil, fmt.Errorf("cards-json[%d] (%q): ruled_at must not be zero timestamp", i, id)
 				}
 				rt := rc.RuledAt.UTC()
 				if rt.After(maxAllowedTs) {
-					return nil, 0, fmt.Errorf("cards-json[%d] (%q): ruled_at %s is in the future", i, id, rt.Format(time.RFC3339))
+					return nil, 0, nil, fmt.Errorf("cards-json[%d] (%q): ruled_at %s is in the future", i, id, rt.Format(time.RFC3339))
 				}
 				c.RuledAt = &rt
 			}
 			if len(rc.CreatedAt) > 0 {
 				rawCreated := bytes.TrimSpace(rc.CreatedAt)
 				if bytes.Equal(rawCreated, []byte("null")) {
-					return nil, 0, fmt.Errorf("cards-json[%d] (%q): created_at must not be null", i, id)
+					return nil, 0, nil, fmt.Errorf("cards-json[%d] (%q): created_at must not be null", i, id)
 				}
 				var parsedCreated time.Time
 				if err := json.Unmarshal(rawCreated, &parsedCreated); err != nil {
-					return nil, 0, fmt.Errorf("cards-json[%d] (%q): invalid created_at: %w", i, id, err)
+					return nil, 0, nil, fmt.Errorf("cards-json[%d] (%q): invalid created_at: %w", i, id, err)
 				}
 				if parsedCreated.IsZero() {
-					return nil, 0, fmt.Errorf("cards-json[%d] (%q): created_at must not be zero timestamp", i, id)
+					return nil, 0, nil, fmt.Errorf("cards-json[%d] (%q): created_at must not be zero timestamp", i, id)
 				}
 				c.CreatedAt = parsedCreated.UTC()
 			} else if c.RuledAt != nil {
 				c.CreatedAt = c.RuledAt.UTC()
 			} else {
-				return nil, 0, fmt.Errorf("cards-json[%d] (%q): missing required created_at (or legacy ruled_at)", i, id)
+				return nil, 0, nil, fmt.Errorf("cards-json[%d] (%q): missing required created_at (or legacy ruled_at)", i, id)
 			}
 			if c.CreatedAt.After(maxAllowedTs) {
-				return nil, 0, fmt.Errorf("cards-json[%d] (%q): created_at %s is in the future", i, id, c.CreatedAt.Format(time.RFC3339))
+				return nil, 0, nil, fmt.Errorf("cards-json[%d] (%q): created_at %s is in the future", i, id, c.CreatedAt.Format(time.RFC3339))
 			}
 			normalizeCardDefaults(&c)
 			cards = append(cards, c)
@@ -304,23 +506,27 @@ func loadTriageCards(dirPath, cardsJSON string, since time.Duration, refNow time
 	} else {
 		entries, err := os.ReadDir(dirPath)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		seenIDs := make(map[string]struct{})
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
 				continue
 			}
-			raw, err := os.ReadFile(filepath.Join(dirPath, e.Name()))
+			cardPath := filepath.Join(dirPath, e.Name())
+			if info, err := os.Stat(cardPath); err == nil {
+				loadedInputs = append(loadedInputs, info)
+			}
+			raw, err := os.ReadFile(cardPath)
 			if err != nil {
-				return nil, 0, fmt.Errorf("read card %s: %w", e.Name(), err)
+				return nil, 0, nil, fmt.Errorf("read card %s: %w", e.Name(), err)
 			}
 			c, err := parseMarkdownCard(e.Name(), string(raw), maxAllowedTs)
 			if err != nil {
-				return nil, 0, err
+				return nil, 0, nil, err
 			}
 			if _, dup := seenIDs[c.ID]; dup {
-				return nil, 0, fmt.Errorf("card %s: duplicate card id %q", e.Name(), c.ID)
+				return nil, 0, nil, fmt.Errorf("card %s: duplicate card id %q", e.Name(), c.ID)
 			}
 			seenIDs[c.ID] = struct{}{}
 			cards = append(cards, c)
@@ -341,7 +547,7 @@ func loadTriageCards(dirPath, cardsJSON string, since time.Duration, refNow time
 		}
 		cards = kept
 	}
-	return cards, filteredCount, nil
+	return cards, filteredCount, loadedInputs, nil
 }
 
 func parseMarkdownCard(filename, content string, maxAllowedTs time.Time) (triage.Card, error) {
@@ -424,6 +630,11 @@ func parseMarkdownCard(filename, content string, maxAllowedTs time.Time) (triage
 	} else if ok {
 		c.Urgent = v
 	}
+	if v, ok, err := yamlStringListField(fm, "tags"); err != nil {
+		return triage.Card{}, fmt.Errorf("card %s: %w", filename, err)
+	} else if ok {
+		c.Tags = v
+	}
 
 	createdAt, hasCreated, err := yamlTimeField(fm, "created_at", false)
 	if err != nil {
@@ -482,6 +693,26 @@ func yamlStringField(m map[string]any, key string) (string, bool, error) {
 		return "", false, fmt.Errorf("field %q must be a string, got %T", key, raw)
 	}
 	return strings.TrimSpace(s), true, nil
+}
+
+func yamlStringListField(m map[string]any, key string) ([]string, bool, error) {
+	raw, exists := m[key]
+	if !exists || raw == nil {
+		return nil, false, nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, false, fmt.Errorf("field %q must be a list of strings, got %T", key, raw)
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			return nil, false, fmt.Errorf("field %q must be a list of strings, got element %T", key, item)
+		}
+		out = append(out, strings.TrimSpace(s))
+	}
+	return out, true, nil
 }
 
 func yamlBoolField(m map[string]any, key string) (bool, bool, error) {

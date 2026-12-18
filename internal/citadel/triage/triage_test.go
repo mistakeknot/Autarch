@@ -1,9 +1,11 @@
 package triage
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -348,5 +350,127 @@ func TestPanel2RegressionsNoTruncationNoAmbiguousShortPRNoOrdinaryTermBead(t *te
 	u2 := Card{ID: "y", Project: "PROJ", Scope: "PROJ", ThreadID: "thr-logo", Subject: "Choose option#1 for logo"}
 	if DeriveEntityKey(u1) == DeriveEntityKey(u2) {
 		t.Fatalf("unqualified word#N collided across distinct threads in same project: %q", DeriveEntityKey(u1))
+	}
+}
+
+func TestImmediateSecurityTagsNormalizeAndOverrideNormalPriority(t *testing.T) {
+	for _, tag := range []string{"kev-exposed", "live-secret", "escrow-expiring", "signer-broken"} {
+		for _, raw := range []string{tag, "  " + strings.ToUpper(tag) + "\t"} {
+			for _, prio := range []string{"", "normal", "low", "routine"} {
+				c := Card{ID: "card-1", Subject: "Follow-up", Priority: prio, Tags: []string{"advisory-digest", raw}}
+				got, ok := HasImmediateTag(c)
+				if !ok || got != tag {
+					t.Fatalf("HasImmediateTag(%q) = %q, %v", raw, got, ok)
+				}
+				if !IsImmediate(c) || ImmediateReason(c) != "tag:"+tag {
+					t.Fatalf("tag %q priority %q: immediate=%v reason=%q", raw, prio, IsImmediate(c), ImmediateReason(c))
+				}
+			}
+		}
+	}
+	// Canonical priority order, independent of the order tags appear on the card.
+	c := Card{Tags: []string{"signer-broken", "escrow-expiring", "live-secret", "kev-exposed"}}
+	if got, _ := HasImmediateTag(c); got != "kev-exposed" {
+		t.Fatalf("expected canonical order to pick kev-exposed, got %q", got)
+	}
+	if got, ok := HasImmediateTag(Card{Tags: []string{"routine-bump", "live-secrets"}}); ok {
+		t.Fatalf("non-interrupt tags matched %q", got)
+	}
+}
+
+func TestImmediateReasonPrecedence(t *testing.T) {
+	cases := []struct {
+		name string
+		card Card
+		want string
+	}{
+		{"tag beats flags", Card{Tags: []string{"live-secret"}, Security: true, Urgent: true, Priority: "p0"}, "tag:live-secret"},
+		{"security beats urgent", Card{Security: true, Urgent: true, Priority: "p0"}, "flag:security"},
+		{"urgent beats priority", Card{Urgent: true, Priority: "p0"}, "flag:urgent"},
+		{"priority normalized", Card{Priority: " SEV-1 ", Subject: "outage"}, "priority:sev-1"},
+		{"non-immediate priority suppresses text", Card{Priority: "Routine", Subject: "outage"}, ""},
+		{"subject text", Card{Subject: "outage"}, "text"},
+		{"body text", Card{Priority: "p3", Body: "service down"}, "text"},
+		{"nothing", Card{Subject: "Follow-up"}, ""},
+	}
+	for _, tc := range cases {
+		if got := ImmediateReason(tc.card); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+		if IsImmediate(tc.card) != (tc.want != "") {
+			t.Fatalf("%s: IsImmediate disagrees with reason %q", tc.name, tc.want)
+		}
+	}
+}
+
+func TestBuildShadowSummaryMathAndTaggedCardsNeverBatched(t *testing.T) {
+	day := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	at := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
+	ruled := []time.Time{at(10), at(10).Add(2 * time.Minute)}
+	mk := func(id string, h int, tags ...string) Card {
+		return Card{ID: id, Subject: "example/service#1 follow-up", Owner: "op", Scope: "svc", DecisionState: "open", Priority: "normal", Tags: tags, CreatedAt: at(h)}
+	}
+	cards := []Card{
+		mk("card-1", 6, "advisory-digest"),
+		mk("card-2", 7, "routine-bump"),
+		mk("card-3", 7),
+		mk("card-4", 8, "Live-Secret"),
+		mk("card-5", 8),
+	}
+	cards[0].RuledAt, cards[1].RuledAt = &ruled[0], &ruled[1]
+
+	groups := GroupByEntity(cards, 24*time.Hour)
+	slots := ScheduleDigest(groups, []int{17, 9}, time.UTC)
+	for _, s := range slots {
+		for _, g := range s.Groups {
+			for _, m := range g.Members {
+				if s.Immediate != (m.ID == "card-4") {
+					t.Fatalf("card %s landed in immediate=%v slot", m.ID, s.Immediate)
+				}
+			}
+		}
+	}
+
+	refNow := at(15).In(time.FixedZone("X", 3600))
+	got := BuildShadowSummary(cards, 2, groups, slots, ComputeLoadMetrics(cards, 5*time.Minute), refNow, "UTC", []int{17, 9, 9})
+
+	// Segments: {1,2,3}, {4}, {5} -> 3 delivered prompts for 5 cards = 40% reduction.
+	if got.SchemaVersion != 1 || got.Mode != "shadow" || got.Timezone != "UTC" || !slices.Equal(got.DigestHours, []int{9, 17}) {
+		t.Fatalf("header mismatch: %+v", got)
+	}
+	if !got.GeneratedAt.Equal(refNow) || got.GeneratedAt.Location() != time.UTC {
+		t.Fatalf("GeneratedAt must be refNow in UTC, got %s", got.GeneratedAt)
+	}
+	if got.RawCards != 5 || got.FilteredCards != 2 || got.PreScheduleGroups != 3 || got.DeliveredPrompts != 3 {
+		t.Fatalf("count mismatch: %+v", got)
+	}
+	if got.DigestSlots != 1 || got.ImmediateSlots != 1 || got.ImmediateCards != 1 || got.BatchedCards != 4 {
+		t.Fatalf("slot mismatch: %+v", got)
+	}
+	if len(got.ImmediateByReason) != 1 || got.ImmediateByReason["tag:live-secret"] != 1 {
+		t.Fatalf("reason mismatch: %v", got.ImmediateByReason)
+	}
+	// Proxy minutes: 1.0 opening + 2.0 gap = 3.0; 3.0 * 40% = 1.2.
+	if math.Abs(got.ReductionPct-40) > 1e-9 || got.RawClockHours != 1 || got.HumanMinutesProxy != 3 || got.EstimatedMinutesSaved != 1.2 {
+		t.Fatalf("load mismatch: %+v", got)
+	}
+	if len(got.Groups) != 3 || len(got.Schedule) != 2 {
+		t.Fatalf("expected groups and schedule carried, got %d/%d", len(got.Groups), len(got.Schedule))
+	}
+}
+
+func TestBuildShadowSummaryZeroCards(t *testing.T) {
+	got := BuildShadowSummary(nil, 0, nil, nil, LoadMetrics{}, time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC), "UTC", nil)
+	if got.RawCards != 0 || got.ReductionPct != 0 || got.EstimatedMinutesSaved != 0 || got.ImmediateByReason == nil {
+		t.Fatalf("unexpected zero summary: %+v", got)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"immediate_by_reason":{}`, `"digest_hours":[9,17]`, `"estimated_minutes_saved":0`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("missing %s in %s", want, raw)
+		}
 	}
 }

@@ -286,3 +286,236 @@ func TestCitadelTriageCmdDeliveredPromptReconciliationAndFailClosedInputs(t *tes
 		}
 	}
 }
+
+const shadowRefNow = "2026-12-17T15:00:00Z"
+
+func writeFile(t *testing.T, path, content string) string {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	return path
+}
+
+func readShadow(t *testing.T, path string) (triage.ShadowSummary, map[string]any) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read shadow: %v", err)
+	}
+	if !bytes.HasSuffix(raw, []byte("}\n")) {
+		t.Fatalf("shadow artifact must end with newline: %q", raw)
+	}
+	var sum triage.ShadowSummary
+	var keys map[string]any
+	if err := json.Unmarshal(raw, &sum); err != nil {
+		t.Fatalf("unmarshal shadow: %v", err)
+	}
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		t.Fatalf("unmarshal shadow keys: %v", err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Fatalf("shadow artifact mode: %v err=%v", info.Mode(), err)
+	}
+	return sum, keys
+}
+
+const shadowCardsJSON = `[
+	{"id":"card-1","subject":"example/service#1 follow-up","priority":"normal","tags":["advisory-digest"],"created_at":"2026-12-17T07:00:00Z"},
+	{"id":"card-2","subject":"example/service#1 follow-up","tags":["routine-bump"],"created_at":"2026-12-17T07:10:00Z"},
+	{"id":"card-3","subject":"example/other#2 follow-up","priority":"normal","tags":[" Signer-Broken "],"created_at":"2026-12-10T07:20:00Z"}
+]`
+
+func TestCitadelTriageShadowOutCardsJSON(t *testing.T) {
+	dir := t.TempDir()
+	in := writeFile(t, filepath.Join(dir, "cards.json"), shadowCardsJSON)
+	outDir := filepath.Join(dir, "nested", "out")
+	out := filepath.Join(outDir, "shadow.json")
+
+	rep, err := runTriageCLI(t, "--cards-json", in, "--now", shadowRefNow, "--since", "24h", "--shadow-out", out, "--json")
+	if err != nil {
+		t.Fatalf("shadow run: %v", err)
+	}
+	// The old tagged card survives --since; non-interrupt tags stay batched.
+	if rep.RawCards != 3 || rep.ImmediateCards != 1 || rep.BatchedCards != 2 || rep.ImmediateByReason["tag:signer-broken"] != 1 {
+		t.Fatalf("report mismatch: %+v", rep)
+	}
+	sum, keys := readShadow(t, out)
+	if sum.Mode != "shadow" || sum.SchemaVersion != 1 || sum.RawCards != 3 || sum.ImmediateCards != 1 || sum.BatchedCards != 2 || sum.DeliveredPrompts != 2 {
+		t.Fatalf("shadow mismatch: %+v", sum)
+	}
+	if _, ok := keys["groups"]; ok {
+		t.Fatalf("groups must be omitted without --verbose")
+	}
+	if _, ok := keys["schedule"]; ok {
+		t.Fatalf("schedule must be omitted without --verbose")
+	}
+	if info, err := os.Stat(outDir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("created parent mode: %v err=%v", info, err)
+	}
+
+	// Rewriting an existing regular file works, tightens mode, and leaves no temp files.
+	if err := os.Chmod(out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTriageCLI(t, "--cards-json", in, "--now", shadowRefNow, "--shadow-out", out, "--json", "--verbose"); err != nil {
+		t.Fatalf("verbose shadow run: %v", err)
+	}
+	sum, _ = readShadow(t, out)
+	if len(sum.Groups) != 2 || len(sum.Schedule) != 2 {
+		t.Fatalf("--verbose must populate groups/schedule: %+v", sum)
+	}
+	entries, err := os.ReadDir(outDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected only the artifact, got %v err=%v", entries, err)
+	}
+}
+
+func TestCitadelTriageShadowOutMarkdownTagsAndDST(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "card-1.md"), "---\nid: card-1\nsubject: \"follow-up\"\npriority: normal\ntags: [escrow-expiring]\ncreated_at: \"2026-03-08T05:30:00Z\"\n---\nbody\n")
+	writeFile(t, filepath.Join(dir, "card-2.md"), "---\nid: card-2\nsubject: \"follow-up\"\ntags:\n  - routine-bump\ncreated_at: \"2026-03-08T05:30:00Z\"\n---\nbody\n")
+	out := filepath.Join(t.TempDir(), "shadow.json")
+	if _, err := runTriageCLI(t, "--dir", dir, "--now", "2026-03-08T15:00:00Z", "--tz", "America/New_York", "--digest-hours", "2,9", "--shadow-out", out, "--json", "--verbose"); err != nil {
+		t.Fatalf("shadow run: %v", err)
+	}
+	sum, _ := readShadow(t, out)
+	if sum.Timezone != "America/New_York" || sum.ImmediateCards != 1 || sum.ImmediateByReason["tag:escrow-expiring"] != 1 {
+		t.Fatalf("shadow mismatch: %+v", sum)
+	}
+	// 02:00 does not exist on the spring-forward day, so the batched card lands at 09:00 EDT.
+	want := time.Date(2026, 3, 8, 13, 0, 0, 0, time.UTC)
+	if len(sum.Schedule) != 2 || sum.Schedule[1].Immediate || !sum.Schedule[1].DeliverAt.Equal(want) {
+		t.Fatalf("DST schedule mismatch: %+v", sum.Schedule)
+	}
+}
+
+func TestCitadelTriageMalformedTagsFailClosed(t *testing.T) {
+	for name, tags := range map[string]string{"scalar": "live-secret", "non_string": "[1]", "null_elem": "[null]", "map": "{a: b}"} {
+		t.Run("yaml_"+name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "card-1.md"), "---\ntags: "+tags+"\ncreated_at: \"2026-12-17T07:00:00Z\"\n---\nbody\n")
+			if _, err := runTriageCLI(t, "--dir", dir, "--now", shadowRefNow, "--json"); err == nil {
+				t.Fatalf("expected malformed YAML tags %q to fail", tags)
+			}
+		})
+	}
+	for name, tagsJSON := range map[string]string{"null_elem": `[null]`, "mixed_null": `["kev-exposed", null]`, "num_elem": `[1]`, "scalar": `"live-secret"`} {
+		t.Run("json_"+name, func(t *testing.T) {
+			in := writeFile(t, filepath.Join(t.TempDir(), "cards.json"),
+				`[{"id":"c1","tags":`+tagsJSON+`,"created_at":"2026-12-17T07:00:00Z"}]`)
+			if _, err := runTriageCLI(t, "--cards-json", in, "--now", shadowRefNow, "--json"); err == nil {
+				t.Fatalf("expected malformed JSON tags %s to fail", tagsJSON)
+			}
+		})
+	}
+}
+
+func TestCitadelTriageShadowOutRejectsUnsafeDestinations(t *testing.T) {
+	base := t.TempDir()
+	cardDir := filepath.Join(base, "cards")
+	realDir := filepath.Join(base, "real")
+	for _, d := range []string{cardDir, realDir} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := writeFile(t, filepath.Join(base, "cards.json"), shadowCardsJSON)
+	card := writeFile(t, filepath.Join(cardDir, "card-1.md"), "---\ncreated_at: \"2026-12-17T07:00:00Z\"\n---\nbody\n")
+	externalCardBody := "---\ncreated_at: \"2026-12-17T07:05:00Z\"\n---\nexternal body\n"
+	externalCard := writeFile(t, filepath.Join(base, "external-card.md"), externalCardBody)
+	cardAlias := filepath.Join(cardDir, "aliased.md")
+	target := writeFile(t, filepath.Join(base, "target.json"), "untouched")
+	link := filepath.Join(base, "link.json")
+	dangling := filepath.Join(base, "dangling.json")
+	linkDir := filepath.Join(base, "linkdir")
+	for l, to := range map[string]string{
+		link:      target,
+		dangling:  filepath.Join(base, "missing.json"),
+		linkDir:   realDir,
+		cardAlias: externalCard,
+	} {
+		if err := os.Symlink(to, l); err != nil {
+			t.Skip("symlinks unavailable:", err)
+		}
+	}
+
+	cases := map[string][]string{
+		"empty":            {"--cards-json", in, "--shadow-out", ""},
+		"blank":            {"--cards-json", in, "--shadow-out", "  "},
+		"symlink":          {"--cards-json", in, "--shadow-out", link},
+		"symlink_slash":    {"--cards-json", in, "--shadow-out", link + "/"},
+		"regular_slash":    {"--cards-json", in, "--shadow-out", target + "/"},
+		"dangling":         {"--cards-json", in, "--shadow-out", dangling},
+		"directory":        {"--cards-json", in, "--shadow-out", realDir},
+		"symlink_dir_leaf": {"--cards-json", in, "--shadow-out", linkDir},
+		"file_parent":      {"--cards-json", in, "--shadow-out", filepath.Join(target, "shadow.json")},
+		"input_json":       {"--cards-json", in, "--shadow-out", in},
+		"input_card":       {"--dir", cardDir, "--shadow-out", card},
+		"input_card_alias": {"--dir", cardDir, "--shadow-out", externalCard},
+		"new_card":         {"--dir", cardDir, "--shadow-out", filepath.Join(cardDir, "new.md")},
+	}
+	for name, args := range cases {
+		t.Run(name, func(t *testing.T) {
+			cmd := citadelTriageCmd()
+			var stdout bytes.Buffer
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&bytes.Buffer{})
+			cmd.SetArgs(append(args, "--now", shadowRefNow, "--json"))
+			if err := cmd.Execute(); err == nil {
+				t.Fatalf("expected rejection for %v", args)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("rejected run must not emit a report: %s", stdout.String())
+			}
+		})
+	}
+
+	for path, want := range map[string]string{target: "untouched", in: shadowCardsJSON, externalCard: externalCardBody} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("%s changed: %q err=%v", path, got, err)
+		}
+	}
+	for _, l := range []string{link, dangling, linkDir, cardAlias} {
+		if info, err := os.Lstat(l); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("symlink %s not preserved: %v", l, err)
+		}
+	}
+	for d, want := range map[string]int{realDir: 0, cardDir: 2} {
+		if entries, err := os.ReadDir(d); err != nil || len(entries) != want {
+			t.Fatalf("%s entries = %v err=%v, want %d", d, entries, err, want)
+		}
+	}
+}
+
+func TestCitadelTriageShadowOutConsistentParentSymlink(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(base, "linkdir")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	in := writeFile(t, filepath.Join(base, "cards.json"), shadowCardsJSON)
+
+	// Both immediate symlink parent (e.g. /tmp/out.json on macOS) and symlink
+	// grandparent (e.g. /tmp/sub/out.json) resolve consistently to realDir.
+	for _, out := range []string{
+		filepath.Join(linkDir, "immediate.json"),
+		filepath.Join(linkDir, "sub", "grandparent.json"),
+	} {
+		if _, err := runTriageCLI(t, "--cards-json", in, "--now", shadowRefNow, "--shadow-out", out, "--json"); err != nil {
+			t.Fatalf("shadow-out %s failed: %v", out, err)
+		}
+		info, err := os.Lstat(out)
+		if err != nil {
+			t.Fatalf("stat %s: %v", out, err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode = %o, want 0600", out, info.Mode().Perm())
+		}
+	}
+}
