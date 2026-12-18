@@ -64,7 +64,7 @@
     "as_unknown_as": 1
   },
   "server.ts": {
-    "as_unknown_as": 3
+    "as_unknown_as": 2
   },
   "ui/asks.tsx": {
     "lint_disable": 1,

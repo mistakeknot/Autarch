@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Store } from "../store.js";
+import { rememberWake } from "../request-reminder-evidence.js";
 import { RequestReminders, type ReminderRequestSource, type RequestReminderSources } from "../request-reminders.js";
 import type { WakeSdk } from "../wakes.js";
 import { tmpDir } from "./helpers.js";
@@ -89,6 +90,54 @@ it.each([
   await f.create().tick();
   expect(f.send).toHaveBeenCalledTimes(2);
   expect(f.send.mock.calls[1]).toEqual([expect.objectContaining({ threadId: next })]);
+});
+
+it("bounds a queued transfer after its handle leaves the queue without a wake-loop notification", async () => {
+  const f = fixture(), day = 24 * 60 * minute;
+  f.sources.mockReturnValue([f.source]);
+  f.deliver.mockResolvedValue(null);
+  const runner = f.create();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(original);
+  const count = () => f.store().db.prepare("SELECT count(*) FROM settings_kv WHERE key GLOB 'wake-receipt:*'").pluck().get();
+  f.queuedList.mockResolvedValue([{ id: "transfer-handle", text: "transfer" }]);
+  f.send.mockImplementation(async args => {
+    rememberWake(f.store(), { threadId: successor, ref: args.wakeRef!, cause: "retry", queue: "transfer-handle", text: args.input });
+    return { delivery: "queued", queuedMessageId: "transfer-handle" };
+  });
+  try {
+    await runner.tick();
+    expect(await runner.transfer(f.source.id, owner, successor)).toBe(true);
+    clock.mockReturnValue(original + 2 * day);
+    await runner.tick();
+    expect(count()).toBe(1);
+    f.queuedList.mockResolvedValue([]);
+    await runner.tick();
+    expect(count()).toBe(1);
+    clock.mockReturnValue(original + 3 * day);
+    await runner.tick();
+    expect(count()).toBe(0);
+    expect(f.send).toHaveBeenCalledTimes(1);
+  } finally { clock.mockRestore(); }
+});
+
+it.each(["reply", "transfer", "void", "expiry"])("prunes a receipt on %s without waiting for another send", async action => {
+  const f = fixture();
+  f.sources.mockReturnValue([f.source]);
+  f.deliver.mockResolvedValue(null);
+  const runner = f.create();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(original);
+  const count = () => f.store().db.prepare("SELECT count(*) FROM settings_kv WHERE key GLOB 'wake-receipt:*'").pluck().get();
+  try {
+    rememberWake(f.store(), { threadId: owner, ref: f.source.ref, cause: "card_pick", seq: 1 });
+    await runner.tick();
+    expect(count()).toBe(1);
+    if (action === "reply") expect(await runner.answer(f.source.id, owner, "comment-one")).toBe(true);
+    if (action === "transfer") expect(await runner.transfer(f.source.id, owner, successor)).toBe(true);
+    if (action === "void") f.eligible.mockReturnValue(false);
+    if (action === "expiry") clock.mockReturnValue(original + 24 * 60 * minute);
+    await runner.tick();
+    expect(count()).toBe(0);
+  } finally { clock.mockRestore(); }
 });
 
 it("records a reply from the recipient and leaves a separate request on the same task open", async () => {

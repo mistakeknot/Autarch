@@ -95,7 +95,7 @@ function stillEligible(store: Store, source: ReminderRequestSource, transferred:
 }
 
 type Threads = BbPluginApi["sdk"]["threads"];
-async function providerDelivery(threads: Threads, threadId: string, ref: string, since: number) {
+async function providerDelivery(threads: Threads, store: Store, threadId: string, ref: string, since: number, warn: (message: string) => void) {
   const events: RequestEvent[] = [];
   let beforeSeq: number | undefined;
   for (let page = 0; page < EVENT_PAGES; page++) {
@@ -106,7 +106,7 @@ async function providerDelivery(threads: Threads, threadId: string, ref: string,
     const last = rows.at(-1);
     events.push(...rows as RequestEvent[]);
     if (rows.length < THREAD_EVENT_PAGE_CAP || last && last.createdAt < since) {
-      return confirmedRequestDelivery(events, threadId, ref, since);
+      return confirmedRequestDelivery(events, threadId, ref, since, store, warn);
     }
     if (!last || beforeSeq !== undefined && last.seq >= beforeSeq) return null;
     beforeSeq = last.seq;
@@ -169,7 +169,7 @@ export function registerRequestReminders(bb: BbPluginApi, getStore: () => Store 
       now: Date.now,
       sources: () => readSources(store),
       eligible: (source, transferred) => stillEligible(store, source, transferred),
-      deliver: (threadId, ref, since) => providerDelivery(bb.sdk.threads, threadId, ref, since),
+      deliver: (threadId, ref, since) => providerDelivery(bb.sdk.threads, store, threadId, ref, since, msg => bb.log.warn(msg)),
       route: (threadId, project, explicitOwner) => route(bb, store, threadId, project, explicitOwner),
       target: (actor, target) => explicitTarget(bb, store, actor, target),
       async reply(task, comment, actor, since, signal) {

@@ -11,6 +11,7 @@
 // `npm install` once before `bb plugin build`.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import * as appSdk from "@get-bb/plugin-sdk/app";
 import {
   definePluginApp, experimental_useSidebarThreads, experimental_useSidebarThreadSplit,
   useBbNavigate, useRealtime, useRpc, useSidebarSplitLayout,
@@ -262,6 +263,39 @@ interface CitadelViewState {
 let lastConsumedActivation = 0;
 let citadelView: { activationId: number; view: CitadelViewState } | null = null;
 
+const blockingTab = { id: "home-blocks", context: { kind: "thread" }, availability: "action" } as const;
+type BlockingPanel = { openTab?(options: { tab: typeof blockingTab }): boolean };
+
+function useOpenBlocking(nav: ReturnType<typeof useBbNavigate>) {
+  // SDK exports are fixed for the life of the host. Older builds only expose navigation.
+  const usePanel = ("experimental_useAppPanel" in appSdk && appSdk.experimental_useAppPanel) || (() => null);
+  const panel = usePanel() as BlockingPanel | null;
+  return useCallback(() => {
+    if (typeof panel?.openTab === "function") return panel.openTab({ tab: blockingTab });
+    return nav.openThreadPanel?.({ actionId: blockingTab.id });
+  }, [nav, panel]);
+}
+
+// Panel controllers are surface-local. A page can decline a thread action even
+// after toThread. Hand that click to the destination pane, including an existing split.
+const threadOpeners = new Map<string, () => void>();
+let pendingBlocking: { thread: string; until: number } | null = null;
+function BlockingDestination({ threadId }: { threadId: string }) {
+  const open = useOpenBlocking(useBbNavigate());
+  useEffect(() => {
+    threadOpeners.set(threadId, open);
+    if (pendingBlocking?.thread === threadId) {
+      const { until } = pendingBlocking;
+      pendingBlocking = null;
+      if (Date.now() <= until) open();
+    }
+    return () => {
+      if (threadOpeners.get(threadId) === open) threadOpeners.delete(threadId);
+    };
+  }, [open, threadId]);
+  return null;
+}
+
 function HomePage({ subPath = "", experimental_activationId: activationId }: {
   subPath?: string;
   experimental_activationId?: number;
@@ -273,6 +307,7 @@ function HomePage({ subPath = "", experimental_activationId: activationId }: {
   const nav: ReturnType<typeof useBbNavigate> & {
     experimental_supportsThreadSplitFraction?: true;
   } = useBbNavigate();
+  const openBlocking = useOpenBlocking(nav);
   const sidebar = experimental_useSidebarThreads();
   const layout = useSidebarSplitLayout();
   const projects = sidebar.projects.filter(project => project.name === "Autarch");
@@ -412,8 +447,11 @@ function HomePage({ subPath = "", experimental_activationId: activationId }: {
   const sendPanelPick: OnPick = phonePickHold.sendNow;
   /** Open a thread and this plugin's blocks panel beside it; the host declines (false) where there is no side panel. */
   const openBeside = (thread: string) => {
+    pendingBlocking = null;
     nav.toThread(thread);
-    nav.openThreadPanel({ actionId: "home-blocks" });
+    const mounted = threadOpeners.get(thread);
+    if (mounted) mounted();
+    else if (openBlocking() === false) pendingBlocking = { thread, until: Date.now() + 10_000 };
   };
   /** The one Revoke: the asks list and the card-link view both use it. */
   const revoke = (approval_id: string) => act("Revoking the approval", rpc.call("revokeApproval", { approval_id }), refetch);
@@ -708,10 +746,22 @@ export default definePluginApp((app) => {
     component: HomePage,
     experimental_useBadge: useHomeBadge,
   });
-  app.slots.threadPanelAction({
+  const blocking = {
     id: "home-blocks",
     title: "Blocking",
-    icon: "Target",
-    component: ({ threadId }) => <BlocksThreadPanel threadId={threadId} />,
-  });
+    icon: "Target" as const,
+    component: ({ threadId }: { threadId: string }) => <BlocksThreadPanel threadId={threadId} />,
+  };
+  // Both Stock and Fork collect action tabs. Register the legacy alias only on older hosts.
+  const slots: {
+    experimental_threadHeaderRow?(row: { id: string; component: typeof BlockingDestination }): void;
+    experimental_tab?(tab: typeof blocking & { context: { kind: "thread" }; availability: "action" }): void;
+    threadPanelAction?(action: typeof blocking): void;
+  } = app.slots;
+  slots.experimental_threadHeaderRow?.({ id: "home-blocks-destination", component: BlockingDestination });
+  if (typeof slots.experimental_tab === "function") {
+    slots.experimental_tab({ ...blocking, ...blockingTab });
+  } else {
+    slots.threadPanelAction?.(blocking);
+  }
 });
