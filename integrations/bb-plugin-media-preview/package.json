@@ -1,0 +1,29 @@
+{
+  "name": "bb-plugin-media-preview",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "bb": ">=0.49",
+    "bbPluginSdk": ">=0.6.150"
+  },
+  "bb": {
+    "name": "Media preview",
+    "description": "Play audio and video files in the BB file panel.",
+    "branding": {
+      "icon": "Film"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.150",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "typescript": "~5.9.3"
+  }
+}
