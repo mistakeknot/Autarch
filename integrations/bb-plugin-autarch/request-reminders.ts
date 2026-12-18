@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Store } from "./store.js";
-import type { RequestDelivery } from "./request-reminder-evidence.js";
+import { forgetWake, pruneWakes, settleTransfer, type RequestDelivery } from "./request-reminder-evidence.js";
 import type { SendResult, WakeSdk } from "./wakes.js";
 
 const PREFIX = "request-reminders:v1:request:";
@@ -88,6 +88,7 @@ export class RequestReminders {
   private put(record: RequestRecord): void {
     const valid = recordSchema.parse(record);
     this.store.setSetting(PREFIX + valid.source.id, JSON.stringify(valid));
+    if (valid.delivery || valid.answer || valid.retired) forgetWake(this.store, valid.recipient, valid.ref);
   }
 
   private durable<T>(write: () => T): T {
@@ -184,6 +185,7 @@ export class RequestReminders {
       const ref = `reminder-transfer:${key}`;
       const since = this.s.now();
       const attempt: Attempt = { key, target, epoch, step: "transfer", result: "pending" };
+      forgetWake(this.store, fresh.recipient, fresh.ref);
       this.put({ ...fresh, recipient: target, transfer: { from: actor, to: target, at: since },
         epoch, ref, since, role: null, delivery: null, retired: null, sends: [...fresh.sends, attempt] });
       return { replay: false, attempt, ref } as const;
@@ -238,6 +240,12 @@ export class RequestReminders {
       )) return;
       Object.assign(active, { result }, handle === undefined ? {} : { handle });
       this.put(row);
+      // A reminder or escalation is terminal for its send key. Only a transfer
+      // needs to retain its receipt until the new recipient's acceptance.
+      if (active.step !== "transfer") forgetWake(this.store, active.target, `request-reminder:${active.key}`);
+      else if (result === "settled" && active.handle) {
+        settleTransfer(this.store, active.target, `reminder-transfer:${active.key}`, active.handle);
+      }
     }).immediate();
   }
 
@@ -317,6 +325,7 @@ export class RequestReminders {
 
   collect(): void {
     this.durable(() => {
+      pruneWakes(this.store);
       for (const raw of this.s.sources()) {
         const source = sourceSchema.safeParse(raw);
         if (!source.success) continue;

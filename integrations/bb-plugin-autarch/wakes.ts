@@ -11,6 +11,7 @@ import { THREAD_EVENT_PAGE_CAP, threadEventLimit } from "./hostLimits.js";
 import { claimPickReceipt, reconcilePickReceipts } from "./pickcapture.js";
 import { hasAcceptedPickEvidence } from "./pickhandler.js";
 import type { WakeAttribution } from "./wake-attribution.js";
+import type { WakeReceipt } from "./request-reminder-evidence.js";
 
 export type SendResult = { delivery: "sent"; messageId?: string } | { delivery: "queued"; queuedMessageId: string };
 export interface QueuedRow {
@@ -21,12 +22,15 @@ export interface AcceptedEvent {
   id: string;
   text: string;
   createdAt?: number;
+  /** Only for a single Stock request from this plugin on the requested thread. */
+  stockSequence?: number;
 }
 export type QueuedRowState = "queued" | "dispatched" | "cancelled" | "unknown";
 
 /** The slice of bb.sdk.threads the loop touches. Any method may throw when the host lacks it. */
 export interface WakeSdk {
-  send(a: { threadId: string; input: string; mode: "queue-if-active"; images?: readonly string[] } & Partial<WakeAttribution>): Promise<SendResult>;
+  send(a: { threadId: string; input: string; mode: "queue-if-active"; images?: readonly string[] } & Partial<WakeAttribution>, attempt?: number): Promise<SendResult>;
+  recordReceipt?(receipt: WakeReceipt): void;
   queuedState(threadId: string, id: string): Promise<QueuedRowState>;
   queuedList(threadId: string): Promise<QueuedRow[]>;
   queuedDelete(threadId: string, id: string): Promise<void>;
@@ -210,7 +214,7 @@ export class WakeLoop {
     let failure: unknown;
     let failed = false;
     try {
-      const sending = this.sdk.send({ threadId, input, mode: "queue-if-active", ...this.svc.wakeAttribution(row), ...(images.length > 0 ? { images } : {}) });
+      const sending = this.sdk.send({ threadId, input, mode: "queue-if-active", ...this.svc.wakeAttribution(row), ...(images.length > 0 ? { images } : {}) }, n);
       if (row.kind === "pick-relay") {
         const action = this.db.prepare("SELECT evaluation_deadline_at FROM pick_actions WHERE relay_op = ? AND decision_id = ?")
           .get(row.op, row.decision_id) as { evaluation_deadline_at: string } | undefined;
@@ -499,8 +503,13 @@ export class WakeLoop {
     const q = queued ?? [];
     const e = events ?? [];
     if (q.length === 1 && e.length === 0) {
-      this.store.updateAttempt(row.id, a.n, "queued", { handle: q[0]!.id });
-      this.applyRecordedEvent(row.id, a.n, q[0]!.id);
+      const handle = q[0]!.id;
+      this.store.atomically(() => {
+        if (this.store.updateAttempt(row.id, a.n, "queued", { handle })) {
+          this.backfill(row, a, { queue: handle, text: want });
+          this.applyRecordedEvent(row.id, a.n, handle);
+        }
+      });
     } else if (e.length === 1 && q.length === 0) {
       this.recordAcceptedEvent(row, a, e[0]!);
     } else if (a.state !== "uncertain") {
@@ -508,9 +517,18 @@ export class WakeLoop {
     }
   }
 
+  private backfill(row: ObligationRow, attempt: AttemptRow, proof: { seq: number } | { queue: string; text: string }): void {
+    if (row.kind !== "wake" || !row.recipient || !this.sdk.recordReceipt) return;
+    const { wakeRef, wakeCause } = this.svc.wakeAttribution(row);
+    if (wakeRef) this.sdk.recordReceipt({ threadId: row.recipient, ref: wakeRef, cause: wakeCause, attempt: attempt.n, ...proof });
+  }
+
   private recordAcceptedEvent(row: ObligationRow, attempt: AttemptRow, event: AcceptedEvent): void {
     this.store.atomically(() => {
-      if (this.store.updateAttempt(row.id, attempt.n, "delivered", { evidence: event.id }) && row.kind === "pick-relay") {
+      if (!this.store.updateAttempt(row.id, attempt.n, "delivered", { evidence: event.id })) return;
+      // A bound handle already has its own receipt. Do not create a second witness.
+      if (!attempt.handle && event.stockSequence !== undefined) this.backfill(row, attempt, { seq: event.stockSequence });
+      if (row.kind === "pick-relay") {
         this.store.recordEvent("pick-relay-accepted", row.decision_id, {
           obligation: row.id, attempt: attempt.n, event_id: event.id, recipient: row.recipient,
           text: event.text,
@@ -575,22 +593,35 @@ export interface ThreadsLike {
  * `queued` when the thread's list holds it and `unknown` otherwise; the loop settles unknown
  * from recorded queue events and accepted turn events.
  */
-export function sdkAdapter(threads: ThreadsLike): WakeSdk {
+export function sdkAdapter(threads: ThreadsLike, record?: (receipt: WakeReceipt) => void): WakeSdk {
   const list = async (threadId: string) => {
     const rows = (await threads.queuedMessages.list({ threadId })) as { id: string; content?: unknown }[];
     return rows.map((r) => ({ id: r.id, text: textOf(r.content) }));
   };
   return {
-    async send(a) {
+    recordReceipt: record,
+    async send(a, attempt) {
       const attr: Partial<WakeAttribution> = {};
       if (a.wakeCause) attr.wakeCause = a.wakeCause;
       if (a.wakeRef) attr.wakeRef = a.wakeRef;
-      const r = (await threads.send({ threadId: a.threadId, input: [{ type: "text", text: a.input }, ...(a.images ?? []).map((path) => ({ type: "localImage" as const, path }))], mode: a.mode,
+      const input = [{ type: "text" as const, text: a.input }, ...(a.images ?? []).map(path => ({ type: "localImage" as const, path }))];
+      const r = (await threads.send({ threadId: a.threadId, input, mode: a.mode,
         ...attr })) as {
         delivery: "sent" | "queued";
         queuedMessage?: { id: string };
         messageId?: string;
+        messageSequence?: number | null;
       };
+      // A thread sequence is a routing witness, never a protected pick message ID.
+      if (a.wakeRef && a.wakeCause && record) {
+        const wake = { threadId: a.threadId, ref: a.wakeRef, cause: a.wakeCause, attempt };
+        if (r.delivery === "sent" && typeof r.messageSequence === "number" &&
+            Number.isSafeInteger(r.messageSequence) && r.messageSequence > 0) {
+          record({ ...wake, seq: r.messageSequence });
+        } else if (r.delivery === "queued" && r.queuedMessage?.id) {
+          record({ ...wake, queue: r.queuedMessage.id, text: input });
+        }
+      }
       if (r.delivery === "queued" && r.queuedMessage?.id) return { delivery: "queued", queuedMessageId: r.queuedMessage.id };
       return { delivery: "sent", ...(r.messageId ? { messageId: r.messageId } : {}) };
     },
@@ -613,8 +644,16 @@ export function sdkAdapter(threads: ThreadsLike): WakeSdk {
           limit: threadEventLimit(THREAD_EVENT_PAGE_CAP),
           order: "desc",
           ...(beforeSeq !== undefined ? { beforeSeq: String(beforeSeq) } : {}),
-        })) as { id: string; seq?: number; createdAt?: number; data?: { input?: unknown } }[];
-        for (const r of rows) out.push({ id: r.id, text: textOf(r.data?.input), ...(r.createdAt === undefined ? {} : { createdAt: r.createdAt }) });
+        })) as { id: string; threadId?: string; type?: string; seq?: number; createdAt?: number;
+          data?: { input?: unknown; originPluginId?: string; wakeRef?: string; retryOfRequestId?: string } }[];
+        for (const r of rows) {
+          const input = r.data?.input;
+          const stock = r.threadId === threadId && r.type === "client/turn/requested" && r.data?.originPluginId === "autarch"
+            && r.data.wakeRef === undefined && r.data.retryOfRequestId === undefined && Number.isSafeInteger(r.seq)
+            && Array.isArray(input) && input.filter(p => p?.type === "text").length === 1;
+          out.push({ id: r.id, text: textOf(input), ...(r.createdAt === undefined ? {} : { createdAt: r.createdAt }),
+            ...(stock ? { stockSequence: r.seq } : {}) });
+        }
         const last = rows[rows.length - 1];
         if (rows.length < THREAD_EVENT_PAGE_CAP || typeof last?.seq !== "number") break;
         beforeSeq = last.seq;

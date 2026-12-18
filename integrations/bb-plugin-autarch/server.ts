@@ -53,6 +53,7 @@ import { cardStateOf } from "./cardstate.js";
 import { createStoreHandle, type Store, type StoreHandle } from "./store.js";
 import { defaultImagesRoot, ImageStore } from "./otherimages.js";
 import { sdkAdapter, WakeLoop, type ThreadsLike, type WakeSdk } from "./wakes.js";
+import { recordWakeReceipt } from "./request-reminder-evidence.js";
 // Evidence has a separate store and a read-only RPC; it never uses Other-box attachments.
 // Keep this import beside that store's existing wiring.
 
@@ -192,6 +193,9 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
   const updateEnv = (now: string) => ({ now, ...(cfg.updateTimerFile ? { timerFile: cfg.updateTimerFile } : {}) });
   const serve = deps.serve ?? new ServeClient({ addr: cfg.serveAddr, readToken: tokenReader(cfg.serveTokenFile) });
   let parts: Parts | null = null;
+  if (deps.sdk) bb.log.warn("Home wake receipts skipped: injected SDK bypasses host attribution");
+  const wakeSdk = deps.sdk ?? sdkAdapter(bb.sdk.threads as unknown as ThreadsLike, receipt =>
+    recordWakeReceipt(parts?.store ?? null, receipt, msg => bb.log.warn(msg)));
   /** Every thread, paged: the vizier resolver needs title, pinnedAt, archivedAt and deletedAt. */
   let threadCache: { at: number; rows: ThreadRow[] } | null = null;
   const toRow = (t: ThreadRow): ThreadRow => ({ id: t.id, title: t.title ?? null, pinnedAt: t.pinnedAt ?? null, archivedAt: t.archivedAt ?? null, deletedAt: t.deletedAt ?? null });
@@ -241,7 +245,7 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
     const dele = new Delegation(svc, listThreadRows, getThreadRow);
     const asks = new Asks(svc);
     const catchup = new Catchup(svc, dele);
-    const loop = new WakeLoop(svc, deps.sdk ?? sdkAdapter(bb.sdk.threads as unknown as ThreadsLike), (gone, report) => resolveWakeTarget("", gone, true, report));
+    const loop = new WakeLoop(svc, wakeSdk, (gone, report) => resolveWakeTarget("", gone, true, report));
     const caches = new FeedCaches(() => store.db, () => Date.now());
     parts = { store, svc, asks, dele, catchup, loop, caches };
     svc.start();
@@ -355,8 +359,7 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
   bb.events.on("turn.failed", (e) => guard("turn.failed", () => parts?.catchup.recordTurnFailed(e.threadId, e.requestId)));
 
   // ---- feed injection -------------------------------------------------------------
-  const reminderSdk = deps.sdk ?? sdkAdapter(bb.sdk.threads as unknown as ThreadsLike);
-  const requestReminderTools = registerRequestReminders(bb, () => parts?.svc.store ?? null, reminderSdk)
+  const requestReminderTools = registerRequestReminders(bb, () => parts?.svc.store ?? null, wakeSdk)
     ? [REQUEST_SIGNAL_TOOL] : [];
   bb.agents.configure((ctx) => {
     const text = parts?.caches.configure(ctx.project.name, ctx.thread.id);
@@ -372,7 +375,7 @@ export function wireHome(bb: BbPluginApi, handle: StoreHandle, cfg: HomeConfig, 
   });
   registerReminderService(bb, () => parts ? {
     readPick: id => readReminderPick(parts!.svc.store, id),
-    sdk: reminderSdk,
+    sdk: wakeSdk,
     now: () => Date.now(),
     listThreads: async owner => {
       // Reminder-only projection, fresh on every proof; ordinary wake/notice cache stays unchanged.

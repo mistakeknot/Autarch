@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AsksData, OwedAsk } from "../ui/asks.js";
 
 const sdk=vi.hoisted(()=>({
+  setup: null as ((app: unknown) => void) | null,
+  panelHook: undefined as undefined | (() => { openTab: ReturnType<typeof vi.fn> }),
   rpc:{call:vi.fn()},
   home: null as ComponentType<{subPath?:string; experimental_activationId?:number}> | null,
   nav:{
@@ -19,11 +21,13 @@ const sdk=vi.hoisted(()=>({
 }));
 vi.mock("@get-bb/plugin-sdk/app",()=>({
   definePluginApp:(setup:(app:unknown)=>void)=>{
+    sdk.setup = setup;
     setup({slots:{navPanel:(slot:{component:typeof sdk.home})=>{sdk.home=slot.component;},threadPanelAction:()=>{}}});
     return {};
   },
   useRpc:()=>sdk.rpc,
   useBbNavigate:()=>sdk.nav,
+  get experimental_useAppPanel() { return sdk.panelHook; },
   experimental_useSidebarThreads:()=>sdk.sidebar,
   experimental_useSidebarThreadSplit:()=>({isAvailable:sdk.canSplit}),
   useSidebarSplitLayout:()=>sdk.layout,
@@ -72,6 +76,8 @@ beforeEach(()=>{
   host=document.createElement("div");document.body.append(host);root=createRoot(host);
 });
 afterEach(async()=>{
+  sdk.panelHook = undefined;
+  sdk.nav.experimental_supportsThreadSplitFraction = true;
   await act(async()=>root.unmount());host.remove();vi.restoreAllMocks();vi.unstubAllGlobals();
   if(originalScroll)Object.defineProperty(HTMLElement.prototype,"scrollIntoView",originalScroll);
   else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
@@ -79,6 +85,73 @@ afterEach(async()=>{
 const calls=(method:string)=>sdk.rpc.call.mock.calls.filter(([name])=>name===method);
 
 const intercom = {id:"thr_intercom", title:"Masaq' | intercom", projectId:"proj_fixture", isArchived:false};
+
+it("registers Blocking on Stock and renders Citadel without either fork split flag", async () => {
+  const tab = vi.fn();
+  sdk.setup!({ slots: { navPanel: vi.fn(), experimental_tab: tab } });
+  expect(tab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    id: "home-blocks", context: { kind: "thread" }, availability: "action", component: expect.any(Function),
+  }));
+  sdk.sidebar.threads = [intercom];
+  delete (sdk.nav as { experimental_supportsThreadSplitFraction?: true }).experimental_supportsThreadSplitFraction;
+  await act(async () => root.render(<HomePage subPath="" />));
+  expect(sdk.nav.toThread).not.toHaveBeenCalled();
+  await act(async () => root.render(<HomePage subPath="" experimental_activationId={activationId} />));
+  // A supported host would split here. The unsupported activation must be consumed.
+  sdk.nav.experimental_supportsThreadSplitFraction = true;
+  sdk.sidebar.status = "loading";
+  await act(async () => root.render(<HomePage subPath="" experimental_activationId={activationId} />));
+  sdk.sidebar.status = "ready";
+  await act(async () => root.render(<HomePage subPath="" experimental_activationId={activationId} />));
+  expect(sdk.nav.toThread).not.toHaveBeenCalled();
+  expect(host.querySelector('[data-decision="fixture-first"]')).not.toBeNull();
+});
+
+const actionTab = { tab: { id: "home-blocks", context: { kind: "thread" }, availability: "action" } };
+const openThread = async () => {
+  await act(async () => root.render(<HomePage subPath="FAKE-1" />));
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-decision="fixture-first"] button.underline')!.click());
+  expect(sdk.nav.toThread).toHaveBeenCalledExactlyOnceWith(first.thread);
+};
+
+it.each(["Stock", "Stock without legacy", "Fork", "neither"])("opens Blocking beside the clicked thread on %s", async mode => {
+  const legacy = sdk.nav.openThreadPanel, openTab = vi.fn(() => true);
+  if (mode.startsWith("Stock")) sdk.panelHook = () => ({ openTab });
+  if (mode === "Stock without legacy" || mode === "neither") Reflect.deleteProperty(sdk.nav, "openThreadPanel");
+  try {
+    await openThread();
+    if (mode.startsWith("Stock")) expect(openTab).toHaveBeenCalledExactlyOnceWith(actionTab);
+    else expect(openTab).not.toHaveBeenCalled();
+    if (mode === "Fork") expect(legacy).toHaveBeenCalledExactlyOnceWith({ actionId: "home-blocks" });
+    else expect(legacy).not.toHaveBeenCalled();
+  } finally { sdk.nav.openThreadPanel = legacy; }
+});
+
+it("retries a declined page action exactly once on the destination thread surface", async () => {
+  const row = vi.fn(), openTab = vi.fn(() => false);
+  sdk.panelHook = () => ({ openTab });
+  sdk.setup!({ slots: { navPanel: vi.fn(), experimental_tab: vi.fn(), experimental_threadHeaderRow: row } });
+  await openThread();
+  expect(openTab).toHaveBeenCalledExactlyOnceWith(actionTab);
+  const Destination: ComponentType<{ threadId: string }> = row.mock.calls[0]![0].component;
+  openTab.mockClear().mockReturnValue(true);
+  await act(async () => root.render(<Destination threadId="other" />));
+  expect(openTab).not.toHaveBeenCalled();
+  await act(async () => root.render(<Destination threadId={first.thread} />));
+  await act(async () => root.render(<Destination key="again" threadId={first.thread} />));
+  expect(openTab).toHaveBeenCalledExactlyOnceWith(actionTab);
+  expect(sdk.nav.openThreadPanel).not.toHaveBeenCalled();
+});
+
+it("uses the legacy action on a fork with no tab API and registers only once on a mixed host", () => {
+  const action = vi.fn(), tab = vi.fn();
+  sdk.setup!({ slots: { navPanel: vi.fn(), threadPanelAction: action } });
+  expect(action).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "home-blocks" }));
+  sdk.setup!({ slots: { navPanel: vi.fn(), experimental_tab: tab, threadPanelAction: action } });
+  expect(tab).toHaveBeenCalledTimes(1);
+  expect(action).toHaveBeenCalledTimes(1);
+  expect(() => sdk.setup!({ slots: { navPanel: vi.fn() } })).not.toThrow();
+});
 
 it("opens the exact active intercom in the owning project at one third on the registered Citadel route", async () => {
   sdk.sidebar.threads = [
