@@ -79,7 +79,7 @@ const (
 
 var (
 	v2Allowed = map[string]bool{"schema": true, "project": true, "project_root": true, "question": true,
-		"options": true, "questions": true, "ask_key": true, "subject": true, "recommendation": true, "pull": true, "auto_close": true, "urgency": true, "stopped": true, "evidence": true, "group": true, "review_by": true, "pr_target": true, subjectKeyMetadata: true, signalsMetadata: true}
+		"options": true, "questions": true, "ask_key": true, "subject": true, "recommendation": true, "pull": true, "auto_close": true, "urgency": true, "stopped": true, "evidence": true, "group": true, "keep_open": true, "review_by": true, "pr_target": true, subjectKeyMetadata: true, signalsMetadata: true}
 	v1Only = map[string]bool{"v": true, "kind": true, "thread": true, "asker": true, "request_id": true,
 		"supersedes": true, "mention_of": true, "steps": true, "machine": true}
 	countedKinds = map[string]bool{"bead": true, "thread": true, "project": true}
@@ -333,6 +333,11 @@ func parseWireAsk(body string, c *Card) error {
 	if u, present := m["urgency"]; present {
 		if s, _ := u.(string); s != "blocker" {
 			return errors.New(`urgency must be "blocker" when set`)
+		}
+	}
+	if ko, present := m["keep_open"]; present {
+		if _, ok := ko.(bool); !ok {
+			return errors.New("keep_open must be a boolean")
 		}
 	}
 	if err := checkStopped(m, false); err != nil {

@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanupEnvs, rig, SHA, type Rig } from "./card-rig.js";
 import { TasksClient } from "../tasks.js";
 import { Queue } from "../queue.js";
-import { readScriptReceipts } from "../script-receipts.js";
+import { parseCard } from "../cards.js";
+import { readScriptReceipts, scriptConfirmation } from "../script-receipts.js";
 import { archiveView } from "../archive.js";
 import { migrate, SchemaTooNewError } from "../migrations.js";
 
@@ -261,5 +262,69 @@ describe("Home receipt reconciliation", () => {
     const link = join(r.env.dir, "linked");
     symlinkSync(dir, link);
     expect(await readScriptReceipts(join(link, "receipts.log"))).toEqual([]);
+  });
+
+  it.each([
+    ["top-level keep_open: true", { keep_open: true }],
+    ["top-level keep_open: false", { keep_open: false }],
+    ["done option keep_open: true", { options: [{ ...options[0], keep_open: true }, options[1]] }],
+    ["not-now option keep_open: true", { options: [options[0], { ...options[1], keep_open: true }] }],
+  ])("confirms eligible script receipts with explicit %s while preserving normal validation", async (_label, ask) => {
+    const { r, task, write, start } = setup(ask);
+    const q = await start();
+    const taskBefore = { ...task };
+    expect(count(r, "script_receipt_confirmations")).toBe(1);
+
+    // Normal validation still rejects mismatched/failed receipts
+    write(pair(r.env.now(), { sha256: "b".repeat(64), bind: " card=FIX-1 gen=1" }));
+    write(pair(r.env.now(), { result: "failed", bind: " card=FIX-1 gen=2" }));
+    await q.pollOnce();
+    expect(r.svc.isOwed(r.gens(task.id)[0].id)).toBe(true);
+
+    // A valid bound success completes the confirmation and leaves Tasks untouched
+    write(pair(r.env.now(), { bind: " card=FIX-1 gen=1" }));
+    expect(await q.pollOnce()).toEqual({ changed: true, ok: true });
+    expect(r.gens(task.id)[0].resolved_at).toBe(r.env.now());
+    expect(r.cardRow(task.id).state).toBe("closed");
+    expect(archiveView(r.db, {}).rows).toMatchObject([{
+      receipt_confirmed: true, option_id: null, no_pick: true, decided_at: r.env.now(),
+    }]);
+    for (const table of ["picks", "approvals", "obligations", "card_writes"]) expect(count(r, table)).toBe(0);
+    expect(task).toEqual(taskBefore);
+  });
+
+  it("rejects malformed keep_open and non-plain option shapes for script receipt confirmation", async () => {
+    // Non-boolean top-level keep_open fails card parsing and direct scriptConfirmation check
+    {
+      const { r, task, write, start } = setup({ keep_open: "yes" });
+      const q = await start();
+      expect(r.gens(task.id)).toHaveLength(0);
+      expect(r.cardRow(task.id).state).toBe("display");
+      expect(count(r, "script_receipt_confirmations")).toBe(0);
+      write(pair(r.env.now(), { bind: " card=FIX-1 gen=1" }));
+      await q.pollOnce();
+      expect(count(r, "script_receipt_confirmations")).toBe(0);
+
+      const valid = parseCard(confirmation(r, {}));
+      expect(scriptConfirmation({ ...valid, ask: { ...valid.ask, keep_open: "yes" } })).toBeNull();
+    }
+
+    // Disallowed option fields or non-boolean option keep_open stay manual (not receipt-eligible)
+    const badOptionSets: Record<string, unknown>[][] = [
+      [{ ...options[0], keep_open: null }, options[1]!],
+      [{ ...options[0], reversible: true }, options[1]!],
+      [{ ...options[0], reversible: false }, options[1]!],
+      [{ ...options[0], keep_open: true, reversible: true }, options[1]!],
+      [{ ...options[0], approval: { kind: "merge", target: "o/r#1", identity: "abc" } }, options[1]!],
+    ];
+    for (const badOptions of badOptionSets) {
+      const { r, task, write, start } = setup({ options: badOptions });
+      const q = await start();
+      expect(r.gens(task.id)).toHaveLength(1);
+      expect(count(r, "script_receipt_confirmations")).toBe(0);
+      write(pair(r.env.now(), { bind: " card=FIX-1 gen=1" }));
+      await q.pollOnce();
+      expect(r.svc.isOwed(r.gens(task.id)[0].id)).toBe(true);
+    }
   });
 });

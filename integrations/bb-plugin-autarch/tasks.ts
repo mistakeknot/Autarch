@@ -44,11 +44,17 @@ const commentSchema = z.object({
   body: z.string(),
   createdAt: z.string(),
 });
+const taskThreadSchema = z.object({
+  threadId: z.string().min(1).optional(),
+  liveStatus: z.string(),
+  archivedAt: z.union([z.string(), z.number()]).nullable().optional(),
+}).passthrough();
 
 export type TaskProject = z.infer<typeof projectSchema>;
 export type TaskLabel = z.infer<typeof labelSchema>;
 export type Task = z.infer<typeof taskSchema>;
 export type TaskCommentRow = z.infer<typeof commentSchema>;
+export type TaskThread = z.infer<typeof taskThreadSchema>;
 
 export class TasksError extends Error {
   constructor(message: string, readonly cause?: unknown) {
@@ -164,7 +170,7 @@ export class TasksClient {
   }
 
   /** Set a task's status (updateTask semantics), attributed to Home. */
-  async setStatus(taskId: string, status: "canceled" | "done" | "todo", signal?: AbortSignal): Promise<void> {
+  async setStatus(taskId: string, status: "canceled" | "done" | "in_progress" | "todo", signal?: AbortSignal): Promise<void> {
     const r = await this.call("updateTask", { taskId, status, authorName: HOME_AUTHOR }, z.object({ ok: z.boolean().optional() }).passthrough(), signal);
     if (r.ok === false) throw new TasksError("tasks.updateTask refused");
   }
@@ -174,13 +180,18 @@ export class TasksClient {
     await this.call("updateTask", { taskId, status: "done", authorName: HOME_AUTHOR }, z.object({}).passthrough(), signal);
   }
 
+  /** Threads attached to a task. A failed read throws so callers never mistake an error for empty/finished work. */
+  async listTaskThreads(taskId: string, signal?: AbortSignal): Promise<TaskThread[]> {
+    const r = await this.call("listTaskThreads", { taskId }, z.object({ taskThreads: z.array(taskThreadSchema) }), signal);
+    return r.taskThreads;
+  }
+
   /**
    * How many threads are starting or working on a task (the tasks CLI's agentsWorking). A failed read throws,
    * so a caller never mistakes "could not tell" for "nobody".
    */
   async activeThreadCount(taskId: string, signal?: AbortSignal): Promise<number> {
-    const r = await this.call("listTaskThreads", { taskId }, z.object({ taskThreads: z.array(z.object({ liveStatus: z.string() }).passthrough()) }), signal);
-    return r.taskThreads.filter((t) => t.liveStatus === "starting" || t.liveStatus === "working").length;
+    return (await this.listTaskThreads(taskId, signal)).filter((t) => t.liveStatus === "starting" || t.liveStatus === "working").length;
   }
 
   /**

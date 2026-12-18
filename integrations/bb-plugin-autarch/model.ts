@@ -43,6 +43,7 @@ export interface AskOption {
   label: string;
   kind?: OptionKind;
   reversible?: boolean;
+  keep_open?: boolean;
   instruction?: string;
   approval?: Approval;
   on_pick?: OnPick;
@@ -95,6 +96,7 @@ export interface Ask {
   // A filing or update changing only evidence is a no-op, like Urgency.
   evidence?: Evidence[];
   group?: MergeGroup;
+  keep_open?: boolean;
   review_by?: string;
   pr_target?: PRTarget;
 }
@@ -161,8 +163,8 @@ function slug(label: string): string {
   return firstChars(out, 32).replace(/-+$/, "");
 }
 
-const TOP_FIELDS = ["v", "kind", "request_id", "ask_key", "subject", "project", "project_root", "asker", "thread", "question", "recommendation", "supersedes", "mention_of", "options", "questions", "steps", "machine", "urgency", "stopped", "evidence", "group"];
-const OPTION_FIELDS = ["id", "label", "kind", "reversible", "instruction", "approval"];
+const TOP_FIELDS = ["v", "kind", "request_id", "ask_key", "subject", "project", "project_root", "asker", "thread", "question", "recommendation", "supersedes", "mention_of", "options", "questions", "steps", "machine", "urgency", "stopped", "evidence", "group", "keep_open"];
+const OPTION_FIELDS = ["id", "label", "kind", "reversible", "keep_open", "instruction", "approval"];
 const QUESTION_FIELDS = ["id", "prompt", "options", "recommendation"];
 const QUESTION_OPTION_FIELDS = ["id", "label", "detail"];
 const APPROVAL_FIELDS = ["kind", "target", "identity", "ttl"];
@@ -308,6 +310,10 @@ function parseAskValue(input: unknown, requireStopped: boolean, cardSource = fal
   const a: Record<string, unknown> = {};
   if (o.evidence !== undefined) a.evidence = validateEvidence(o.evidence);
   if (o.group !== undefined) a.group = validateGroup(o.group);
+  if (o.keep_open !== undefined && o.keep_open !== null) {
+    if (typeof o.keep_open !== "boolean") fail("invalid ask: keep_open must be a boolean");
+    a.keep_open = o.keep_open;
+  }
   if (Object.hasOwn(o, "review_by")) a.review_by = canonicalCardInstant(o.review_by);
   if (Object.hasOwn(o, "pr_target")) a.pr_target = parsePRTarget(o.pr_target);
   if (o.v !== undefined && o.v !== null) {
@@ -324,6 +330,10 @@ function parseAskValue(input: unknown, requireStopped: boolean, cardSource = fal
       if (p.reversible !== undefined && p.reversible !== null) {
         if (typeof p.reversible !== "boolean") fail("invalid ask: reversible must be a boolean");
         opt.reversible = p.reversible;
+      }
+      if (p.keep_open !== undefined && p.keep_open !== null) {
+        if (typeof p.keep_open !== "boolean") fail("invalid ask: keep_open must be a boolean");
+        opt.keep_open = p.keep_open;
       }
       if (p.approval !== undefined && p.approval !== null) {
         const q = obj(p.approval, "approval");
@@ -466,6 +476,7 @@ function normalize(input: Ask): { ask?: Ask; problems: Problem[] } {
       if (o.expected_outcome !== undefined) opt.expected_outcome = parseExpectedOutcome(o.expected_outcome);
       if (o.on_pick !== undefined) opt.on_pick = parseOnPick(o.on_pick, o, { source: "card" });
       if (o.reversible) opt.reversible = true;
+      if (o.keep_open) opt.keep_open = true;
       if (o.approval) {
         opt.approval = {
           kind: clean("approval kind", o.approval.kind ?? "") as Approval["kind"],
@@ -575,6 +586,7 @@ function normalize(input: Ask): { ask?: Ask; problems: Problem[] } {
   }
   if (input.evidence !== undefined) out.evidence = validateEvidence(input.evidence);
   if (input.group !== undefined) out.group = validateGroup(input.group);
+  if (input.keep_open) out.keep_open = true;
   if (input.review_by !== undefined) out.review_by = canonicalCardInstant(input.review_by);
   if (input.pr_target !== undefined) out.pr_target = parsePRTarget(input.pr_target);
   if (out.request_id === "") out.request_id = identityOf(out);
@@ -719,6 +731,7 @@ const sha = (v: Node) => createHash("sha256").update(canon(v)).digest("hex");
 
 function optionNode(o: AskOption): Node {
   const n: { [k: string]: Node } = { id: o.id, label: o.label, kind: o.kind, instruction: o.instruction, reversible: o.reversible ?? false };
+  if (o.keep_open) n.keep_open = true;
   if (o.approval) n.approval = { kind: o.approval.kind, target: o.approval.target, identity: o.approval.identity, ttl: o.approval.ttl ?? 0 };
   if (o.expected_outcome) n.expected_outcome = o.expected_outcome;
   if (o.on_pick) n.on_pick = JSON.parse(JSON.stringify(o.on_pick));
@@ -735,6 +748,7 @@ function bodyNode(a: Ask): { [k: string]: Node } {
   return {
     v: a.v,
     kind: a.kind,
+    ...(a.keep_open ? { keep_open: true } : {}),
     ...(a.review_by === undefined ? {} : { review_by: a.review_by }),
     ...(a.pr_target === undefined ? {} : { pr_target: a.pr_target }),
     ask_key: a.ask_key,
@@ -780,6 +794,7 @@ export function revision(a: Ask): string {
   return sha({
     scope: scopeNode(n),
     kind: n.kind,
+    ...(n.keep_open ? { keep_open: true } : {}),
     ...(n.review_by === undefined ? {} : { review_by: n.review_by }),
     ...(n.pr_target === undefined ? {} : { pr_target: n.pr_target }),
     question: n.question,

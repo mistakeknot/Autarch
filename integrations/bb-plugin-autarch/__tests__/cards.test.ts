@@ -130,3 +130,57 @@ describe("expected outcomes (shared with Go)", () => {
     expect(selected(amendedBody).by_when).toEqual({ after_seconds: 172800 });
   });
 });
+
+describe("keep_open parsing (Go/TS parity)", () => {
+  const cardWith = (ask: Record<string, unknown>) =>
+    parseCard("Proceed?\n\nBlocks: bead:mk-1\nRequest: req-keep-open sha256:0123456789abcdef\n\n```home-ask\n" + JSON.stringify(ask) + "\n```\n");
+  const baseAsk = {
+    schema: "home-ask/v2",
+    project: "Autarch",
+    project_root: "/srv/autarch",
+    question: "Proceed?",
+    options: [
+      { id: "a", label: "Continue", kind: "instruction", instruction: "Keep going." },
+      { id: "b", label: "Stop", kind: "ruling-only" },
+    ],
+  };
+
+  it("accepts top-level and option-level keep_open and round-trips through toV1 and parseAsk", () => {
+    const topCard = cardWith({ ...baseAsk, keep_open: true });
+    const topV1 = toV1(topCard, "thr_a");
+    expect(topV1.keep_open).toBe(true);
+    expect(normalizedJson(parseAsk(JSON.parse(JSON.stringify(topV1))))).toBe(normalizedJson(topV1));
+
+    const optCard = cardWith({
+      ...baseAsk,
+      options: [
+        { id: "a", label: "Continue", kind: "instruction", instruction: "Keep going.", keep_open: true },
+        { id: "b", label: "Stop", kind: "ruling-only" },
+      ],
+    });
+    const optV1 = toV1(optCard, "thr_a");
+    expect(optV1.keep_open).toBeUndefined();
+    expect(optV1.options?.[0]?.keep_open).toBe(true);
+    expect(optV1.options?.[1]?.keep_open).toBeUndefined();
+    expect(normalizedJson(parseAsk(JSON.parse(JSON.stringify(optV1))))).toBe(normalizedJson(optV1));
+
+    const plainV1 = toV1(cardWith(baseAsk), "thr_a");
+    expect(identity(topV1)).not.toBe(identity(plainV1));
+    expect(revision(topV1)).not.toBe(revision(plainV1));
+    expect(identity(optV1)).not.toBe(identity(plainV1));
+    expect(revision(optV1)).not.toBe(revision(plainV1));
+  });
+
+  it("refuses non-boolean keep_open at top level or option level", () => {
+    expect(() => cardWith({ ...baseAsk, keep_open: "yes" })).toThrow(/keep_open must be a boolean/);
+    expect(() =>
+      cardWith({
+        ...baseAsk,
+        options: [
+          { id: "a", label: "Continue", kind: "instruction", instruction: "Keep going.", keep_open: "yes" },
+          { id: "b", label: "Stop", kind: "ruling-only" },
+        ],
+      }),
+    ).toThrow(/keep_open must be a boolean/);
+  });
+});

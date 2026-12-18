@@ -615,6 +615,39 @@ func TestNeedsMkLegacyBlockerReaders(t *testing.T) {
 	}
 }
 
+func TestNeedsMkFileKeepOpenFlagAndOption(t *testing.T) {
+	t.Setenv("BB_THREAD_ID", "thr_x")
+	s := &stubBB{}
+	if _, err := runNeedsMk(t, s, "file", "--project", "P1", "--title", "Keep open?", "--keep-open", "--ask-file", writeAsk(t)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := homeask.ParseCard(s.desc)
+	if err != nil {
+		t.Fatalf("ParseCard: %v", err)
+	}
+	v1, err := c.ToV1("thr_x")
+	if err != nil || !v1.KeepOpen {
+		t.Fatalf("expected top-level keep_open=true, got %+v err=%v", v1, err)
+	}
+
+	optAsk := filepath.Join(t.TempDir(), "opt-keep-open.json")
+	if err := os.WriteFile(optAsk, []byte(`{"project":"autarch","project_root":"/srv/autarch","question":"Keep going?","options":[{"id":"a","label":"Continue","kind":"ruling-only","keep_open":true},{"id":"b","label":"Done","kind":"ruling-only"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s2 := &stubBB{}
+	if _, err := runNeedsMk(t, s2, "file", "--project", "P1", "--title", "Option keep open?", "--ask-file", optAsk); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := homeask.ParseCard(s2.desc)
+	if err != nil {
+		t.Fatalf("ParseCard option keep_open: %v", err)
+	}
+	v1Opt, err := c2.ToV1("thr_x")
+	if err != nil || v1Opt.KeepOpen || !v1Opt.Options[0].KeepOpen || v1Opt.Options[1].KeepOpen {
+		t.Fatalf("expected option-level keep_open on option a only, got %+v err=%v", v1Opt, err)
+	}
+}
+
 // Existing filing fixtures name an explicit live owner under the ownership contract.
 func filingOwnerArgs(args []string) []string {
 	for _, a := range args {

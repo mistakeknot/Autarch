@@ -222,10 +222,10 @@ describe("merge recheck", () => {
   });
 });
 
-// Bead mk-6k39i. When the recheck fires, the pick's own write-back has already made the task done (or, with a thread
-// attached, left it todo). It never cancels a task, so a canceled or deleted task was closed by a person or a thread
-// after mk picked: the card is finished and the recheck must not reopen it. A done task stays a true positive, since
-// that is how every picked card looks five minutes later.
+// Bead mk-6k39i. When the recheck fires, the pick's own write-back has already made the task done (or, with a working
+// thread attached, moved it to in_progress). It never cancels a task, so a canceled or deleted task was closed by a
+// person or a thread after mk picked: the card is finished and the recheck must not reopen it. A done task stays a true
+// positive, since that is how every picked card looks five minutes later.
 describe("merge recheck leaves a card whose task is finished (bead mk-6k39i)", () => {
   it("brings a card back whose task the pick itself completed, and one a thread is still working", async () => {
     for (const threads of [[], [{ liveStatus: "working" }]]) {
@@ -234,7 +234,7 @@ describe("merge recheck leaves a card whose task is finished (bead mk-6k39i)", (
       r.fake.threads = threads.map((x) => ({ taskId: t.id, ...x }));
       expect(r.mkPick(g1.id, "p1", "a")).toMatchObject({ ok: true });
       await pollN(r, 3);
-      expect(t.status).toBe(threads.length === 0 ? "done" : "todo");
+      expect(t.status).toBe(threads.length === 0 ? "done" : "in_progress");
       await twoLooks(r, recheck(r, () => "OPEN", []));
       expect(r.gens(t.id)).toHaveLength(2);
     }

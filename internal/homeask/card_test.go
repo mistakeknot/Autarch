@@ -289,3 +289,90 @@ func TestNewCardFilerRequiresStopped(t *testing.T) {
 		})
 	}
 }
+
+func TestKeepOpenCardParsingAndHashes(t *testing.T) {
+	baseAsk := func() map[string]any {
+		return map[string]any{
+			"schema":       "home-ask/v2",
+			"project":      "Autarch",
+			"project_root": "/srv/autarch",
+			"question":     "Proceed?",
+			"options": []any{
+				map[string]any{"id": "a", "label": "Continue", "kind": "instruction", "instruction": "Keep going."},
+				map[string]any{"id": "b", "label": "Stop", "kind": "ruling-only"},
+			},
+		}
+	}
+	parseAskMap := func(m map[string]any) (Card, error) {
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ParseCard("Proceed?\n\nBlocks: bead:mk-1\nRequest: keep-open-test sha256:0123456789abcdef\n\n```home-ask\n" + string(b) + "\n```\n")
+	}
+
+	plainCard, err := parseAskMap(baseAsk())
+	if err != nil {
+		t.Fatalf("plain card: %v", err)
+	}
+	plainV1, err := plainCard.ToV1("thr_a")
+	if err != nil {
+		t.Fatalf("plain ToV1: %v", err)
+	}
+
+	top := baseAsk()
+	top["keep_open"] = true
+	topCard, err := parseAskMap(top)
+	if err != nil {
+		t.Fatalf("top keep_open card: %v", err)
+	}
+	topV1, err := topCard.ToV1("thr_a")
+	if err != nil || !topV1.KeepOpen {
+		t.Fatalf("top keep_open ToV1: %+v err=%v", topV1, err)
+	}
+	rawTop, _ := json.Marshal(topV1)
+	againTop, err := Parse(rawTop)
+	if err != nil || NormalizedJSON(againTop) != NormalizedJSON(topV1) {
+		t.Fatalf("top keep_open round-trip failed: err=%v", err)
+	}
+	if Identity(topV1) == Identity(plainV1) || Revision(topV1) == Revision(plainV1) {
+		t.Fatal("top-level keep_open must participate in Identity and Revision")
+	}
+
+	opt := baseAsk()
+	opt["options"].([]any)[0].(map[string]any)["keep_open"] = true
+	optCard, err := parseAskMap(opt)
+	if err != nil {
+		t.Fatalf("option keep_open card: %v", err)
+	}
+	optV1, err := optCard.ToV1("thr_a")
+	if err != nil || optV1.KeepOpen || !optV1.Options[0].KeepOpen || optV1.Options[1].KeepOpen {
+		t.Fatalf("option keep_open ToV1: %+v err=%v", optV1, err)
+	}
+	rawOpt, _ := json.Marshal(optV1)
+	againOpt, err := Parse(rawOpt)
+	if err != nil || NormalizedJSON(againOpt) != NormalizedJSON(optV1) {
+		t.Fatalf("option keep_open round-trip failed: err=%v", err)
+	}
+	if Identity(optV1) == Identity(plainV1) || Revision(optV1) == Revision(plainV1) {
+		t.Fatal("option-level keep_open must participate in Identity and Revision")
+	}
+
+	badTop := baseAsk()
+	badTop["keep_open"] = "yes"
+	if _, err := parseAskMap(badTop); err == nil || !strings.Contains(err.Error(), "keep_open must be a boolean") {
+		t.Fatalf("expected non-boolean top keep_open error, got %v", err)
+	}
+
+	badOpt := baseAsk()
+	badOpt["options"].([]any)[0].(map[string]any)["keep_open"] = "yes"
+	if _, err := parseAskMap(badOpt); err == nil {
+		t.Fatal("expected non-boolean option keep_open error")
+	}
+
+	badCase := baseAsk()
+	badCase["Keep_Open"] = true
+	if _, err := parseAskMap(badCase); err == nil {
+		t.Fatal("expected case-folded Keep_Open to be refused")
+	}
+}
