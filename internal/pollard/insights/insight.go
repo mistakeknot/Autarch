@@ -64,6 +64,15 @@ type Insight struct {
 	InitiativeRef   string           `yaml:"initiative_ref,omitempty"`  // Link to Initiative ID
 	LinkedBy        string           `yaml:"linked_by,omitempty"`       // Agent or user who created the link
 	LinkedAt        *time.Time       `yaml:"linked_at,omitempty"`       // When the link was created
+	// CompanionRef is an optional read-only pointer to an external pollard/0.1 or
+	// pollard/0.2 JSON companion record. This field is local-only metadata and is
+	// not round-tripped through Intermute sync (internal/pollard/sync/sync.go).
+	//
+	// Persistence note: Insight.Save always writes flat .pollard/insights/<id>.yaml.
+	// Category-subdirectory insights (.pollard/insights/<category>/<id>.yaml) must
+	// be updated in place at their existing file rather than saved to the flat root,
+	// which would create duplicate-ID ambiguity for LoadInsightConfined.
+	CompanionRef *CompanionRecordRef `yaml:"companion_record,omitempty" json:"companion_record,omitempty"`
 }
 
 // LinkToInitiative sets the initiative reference with metadata
@@ -76,10 +85,11 @@ func (i *Insight) LinkToInitiative(initiativeID, linkedBy string) {
 
 // watchCompetitorFile is the YAML schema written by the competitor watch hunter.
 type watchCompetitorFile struct {
-	Competitor   string        `yaml:"competitor"`
-	CollectedAt  time.Time     `yaml:"collected_at"`
-	ChangelogURL string        `yaml:"changelog_url"`
-	Changes      []watchChange `yaml:"changes"`
+	Competitor   string              `yaml:"competitor"`
+	CollectedAt  time.Time           `yaml:"collected_at"`
+	ChangelogURL string              `yaml:"changelog_url"`
+	Changes      []watchChange       `yaml:"changes"`
+	CompanionRef *CompanionRecordRef `yaml:"companion_record,omitempty"`
 }
 
 type watchChange struct {
@@ -92,8 +102,9 @@ type watchChange struct {
 
 // watchTrendsFile is the YAML schema written by the HackerNews/trends hunter.
 type watchTrendsFile struct {
-	CollectedAt time.Time    `yaml:"collected_at"`
-	Trends      []watchTrend `yaml:"trends"`
+	CollectedAt  time.Time           `yaml:"collected_at"`
+	Trends       []watchTrend        `yaml:"trends"`
+	CompanionRef *CompanionRecordRef `yaml:"companion_record,omitempty"`
 }
 
 type watchTrend struct {
@@ -137,11 +148,12 @@ func tryLoadCompetitor(path string) *Insight {
 	// Synthesize ID from filename
 	base := strings.TrimSuffix(filepath.Base(path), ".yaml")
 	insight := &Insight{
-		ID:          base,
-		Title:       wf.Competitor + " — competitive watch",
-		Category:    CategoryCompetitive,
-		CollectedAt: wf.CollectedAt,
-		Sources:     []Source{{URL: wf.ChangelogURL, Type: "product"}},
+		ID:           base,
+		Title:        wf.Competitor + " — competitive watch",
+		Category:     CategoryCompetitive,
+		CollectedAt:  wf.CollectedAt,
+		Sources:      []Source{{URL: wf.ChangelogURL, Type: "product"}},
+		CompanionRef: wf.CompanionRef,
 	}
 	for _, c := range wf.Changes {
 		if c.Relevance == "low" {
@@ -165,10 +177,11 @@ func tryLoadTrends(path string) *Insight {
 	}
 	base := strings.TrimSuffix(filepath.Base(path), ".yaml")
 	insight := &Insight{
-		ID:          base,
-		Title:       "Trends — " + base,
-		Category:    CategoryTrends,
-		CollectedAt: wf.CollectedAt,
+		ID:           base,
+		Title:        "Trends — " + base,
+		Category:     CategoryTrends,
+		CollectedAt:  wf.CollectedAt,
+		CompanionRef: wf.CompanionRef,
 	}
 	for _, t := range wf.Trends {
 		if t.Relevance == "low" {
