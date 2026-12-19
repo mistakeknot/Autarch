@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { homeMethods } from "../contract.js";
-const mocks = vi.hoisted(() => ({ list: vi.fn(), respond: vi.fn(), rpc: vi.fn(), comment: vi.fn(), sent: [] as unknown[], methods: new Map<string, ReturnType<typeof vi.fn>>() }));
+const mocks = vi.hoisted(() => ({ list: vi.fn(), respond: vi.fn(), rpc: vi.fn(), comment: vi.fn(), sent: [] as unknown[], methods: new Map<string, ReturnType<typeof vi.fn<(...args: unknown[]) => unknown>>>() }));
 vi.mock("@get-bb/plugin-sdk/app", () => {
  const sdk = { threads: { interactions: { list: mocks.list, respond: mocks.respond } }, tasks: { comment: mocks.comment } };
  return { ThreadChat: () => null, useSdk: () => sdk, useRpc: () => ({ call: (method: string, ...args: unknown[]) => { mocks.rpc(method,...args); return mocks.methods.get(method)?.(...args); } }) };
