@@ -49,6 +49,7 @@ func init() {
 	rootCmd.AddCommand(hunterCmd)
 	rootCmd.AddCommand(proposeCmd)
 	rootCmd.AddCommand(serveCmd())
+	rootCmd.AddCommand(companionCmd())
 }
 
 // runStatus shows Pollard status and suggests next actions.
