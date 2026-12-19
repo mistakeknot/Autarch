@@ -62,7 +62,7 @@ setup_test_repo() {
   },
   "devDependencies": {
     "typescript": "^5.6.0",
-    "vite": "^5.4.0"
+    "vite": "^6.4.6"
   }
 }
 EOF
