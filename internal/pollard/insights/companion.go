@@ -94,6 +94,45 @@ type CompanionFieldMismatch struct {
 	Loaded string `json:"loaded"`
 }
 
+// CompanionStatusState classifies a scanned insight's companion verification result.
+type CompanionStatusState string
+
+const (
+	// CompanionStateOK indicates a linked insight's stored CompanionRecordRef
+	// matches the freshly verified companion record on disk.
+	CompanionStateOK CompanionStatusState = "ok"
+	// CompanionStateDrift indicates a linked insight's companion record is valid
+	// on disk, but one or more stored CompanionRecordRef fields have drifted.
+	CompanionStateDrift CompanionStatusState = "drift"
+	// CompanionStateError indicates a companion verification failure or a
+	// malformed/hostile entry encountered under .pollard/insights/.
+	CompanionStateError CompanionStatusState = "error"
+)
+
+// CompanionStatusEntry summarizes the read-only companion verification result
+// for a single linked insight or a malformed/hostile entry under .pollard/insights/.
+type CompanionStatusEntry struct {
+	InsightID     string                   `json:"insight_id,omitempty"`
+	InsightPath   string                   `json:"insight_path"`
+	Linked        bool                     `json:"linked"`
+	State         CompanionStatusState     `json:"state"`
+	StoredRef     *CompanionRecordRef      `json:"stored_companion_record,omitempty"`
+	LoadedSummary *CompanionRecordRef      `json:"companion_record,omitempty"`
+	Mismatches    []CompanionFieldMismatch `json:"mismatches,omitempty"`
+	Error         string                   `json:"error,omitempty"`
+}
+
+// CompanionStatusReport summarizes read-only companion record verification
+// across .pollard/insights/ (root + immediate category subdirectories).
+type CompanionStatusReport struct {
+	TotalInsights  int                    `json:"total_insights"`
+	LinkedInsights int                    `json:"linked_insights"`
+	OKCount        int                    `json:"ok_count"`
+	DriftCount     int                    `json:"drift_count"`
+	ErrorCount     int                    `json:"error_count"`
+	Entries        []CompanionStatusEntry `json:"entries"`
+}
+
 type loadedCompanionRecord struct {
 	ref        *CompanionRecordRef
 	insightRef string
@@ -291,7 +330,7 @@ func LoadInsightConfined(projectRoot, insightID string) (*Insight, string, error
 		}
 		subName := entry.Name()
 		if hasControlOrFormatChar(subName) {
-			return nil, "", fmt.Errorf("refusing insights subdirectory %q: contains control or format characters", subName)
+			return nil, "", fmt.Errorf("refusing insights subdirectory %q: contains invalid UTF-8 or control or format characters", subName)
 		}
 		subDirInfo, err := insightsRoot.Lstat(subName)
 		if err != nil {
@@ -352,9 +391,358 @@ func LoadInsightConfined(projectRoot, insightID string) (*Insight, string, error
 	return insight, displayRel, nil
 }
 
+// ScanCompanionStatuses walks .pollard/insights/ (root and immediate category
+// subdirectories) strictly confined inside projectRoot via os.OpenRoot,
+// loading native and watch-format insights read-only, verifying every linked
+// companion record via VerifyCompanionRecord, detecting stored-pointer drift,
+// and reporting any malformed, duplicate-ID, or hostile entries fail-closed as
+// explicit "error" entries.
+//
+// Neither insight YAML files nor companion JSON files are ever modified. This
+// performs a companion summary and receipt-order check and does NOT replace
+// full evidence, source-hash, line-pointer, or claim validation by interflux's
+// scripts/pollard_validate.py.
+func ScanCompanionStatuses(projectRoot string) (*CompanionStatusReport, error) {
+	resolvedRoot, err := resolveConfinedRoot(projectRoot)
+	if err != nil {
+		return nil, err
+	}
+
+	projRoot, err := os.OpenRoot(resolvedRoot)
+	if err != nil {
+		return nil, fmt.Errorf("companion root: cannot open confined root: %w", err)
+	}
+	defer projRoot.Close()
+
+	var insightsDirInfo os.FileInfo
+	for _, dirRel := range []string{".pollard", ".pollard/insights"} {
+		info, err := projRoot.Lstat(dirRel)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return &CompanionStatusReport{Entries: []CompanionStatusEntry{}}, nil
+			}
+			return nil, fmt.Errorf("failed to inspect insights directory %q: %w", dirRel, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("refusing symlinked insights directory %q", dirRel)
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("insights path %q is not a directory", dirRel)
+		}
+		insightsDirInfo = info
+	}
+
+	insightsRoot, err := projRoot.OpenRoot(".pollard/insights")
+	if err != nil {
+		return nil, fmt.Errorf("failed to open confined insights directory: %w", err)
+	}
+	defer insightsRoot.Close()
+
+	dirFile, err := insightsRoot.Open(".")
+	if err != nil {
+		return nil, fmt.Errorf("failed to read insights directory: %w", err)
+	}
+	dirFdInfo, statErr := dirFile.Stat()
+	rootEntries, readErr := dirFile.ReadDir(-1)
+	_ = dirFile.Close()
+	if statErr != nil || !os.SameFile(insightsDirInfo, dirFdInfo) {
+		return nil, errors.New("insights directory \".pollard/insights\" changed during confined open")
+	}
+	if readErr != nil {
+		return nil, fmt.Errorf("failed to read insights directory: %w", readErr)
+	}
+	sort.Slice(rootEntries, func(i, j int) bool {
+		return rootEntries[i].Name() < rootEntries[j].Name()
+	})
+
+	type loadedInsightCandidate struct {
+		insight    *Insight
+		displayRel string
+	}
+	var loaded []loadedInsightCandidate
+	var errEntries []CompanionStatusEntry
+
+	addErrEntry := func(insightID, displayRel string, errMsg string) {
+		errEntries = append(errEntries, CompanionStatusEntry{
+			InsightID:   sanitizeDisplayString(insightID),
+			InsightPath: sanitizeDisplayString(displayRel),
+			Linked:      false,
+			State:       CompanionStateError,
+			Error:       sanitizeDisplayString(errMsg),
+		})
+	}
+
+	scanInsightFile := func(root *os.Root, relInRoot, name, displayRel string, info os.FileInfo) {
+		baseID := strings.TrimSuffix(name, ".yaml")
+		if err := ValidateInsightID(baseID); err != nil {
+			addErrEntry("", displayRel, err.Error())
+			return
+		}
+		data, err := readConfinedYAMLFile(root, relInRoot, info)
+		if err != nil {
+			addErrEntry(baseID, displayRel, fmt.Sprintf("failed to load insight %q (%q): %v", baseID, displayRel, err))
+			return
+		}
+		ins, err := decodeInsightYAMLBytes(data, baseID, displayRel)
+		if err != nil {
+			addErrEntry(baseID, displayRel, fmt.Sprintf("failed to load insight %q (%q): %v", baseID, displayRel, err))
+			return
+		}
+		if ins.ID != baseID {
+			addErrEntry(baseID, displayRel, fmt.Sprintf("insight file %q declares id %q, expected %q", displayRel, ins.ID, baseID))
+			return
+		}
+		loaded = append(loaded, loadedInsightCandidate{
+			insight:    ins,
+			displayRel: displayRel,
+		})
+	}
+
+	scanCategoryDir := func(subName string, subDirInfo os.FileInfo) {
+		subDisplayDir := path.Join(".pollard/insights", subName)
+		subRoot, err := insightsRoot.OpenRoot(subName)
+		if err != nil {
+			addErrEntry("", subDisplayDir, fmt.Sprintf("failed to open confined insights subdirectory %q: %v", subDisplayDir, err))
+			return
+		}
+		defer subRoot.Close()
+
+		subFile, err := subRoot.Open(".")
+		if err != nil {
+			addErrEntry("", subDisplayDir, fmt.Sprintf("failed to read insights subdirectory %q: %v", subDisplayDir, err))
+			return
+		}
+		subFdInfo, subStatErr := subFile.Stat()
+		subEntries, subReadErr := subFile.ReadDir(-1)
+		_ = subFile.Close()
+		if subStatErr != nil || !os.SameFile(subDirInfo, subFdInfo) {
+			addErrEntry("", subDisplayDir, fmt.Sprintf("insights subdirectory %q changed during confined open", subDisplayDir))
+			return
+		}
+		if subReadErr != nil {
+			addErrEntry("", subDisplayDir, fmt.Sprintf("failed to read insights subdirectory %q: %v", subDisplayDir, subReadErr))
+			return
+		}
+		sort.Slice(subEntries, func(i, j int) bool {
+			return subEntries[i].Name() < subEntries[j].Name()
+		})
+
+		for _, subEntry := range subEntries {
+			name := subEntry.Name()
+			displayRel := path.Join(subDisplayDir, name)
+			if hasControlOrFormatChar(name) {
+				addErrEntry("", displayRel, fmt.Sprintf("refusing insights entry %q: contains invalid UTF-8 or control or format characters", displayRel))
+				continue
+			}
+			info, err := subRoot.Lstat(name)
+			if err != nil {
+				addErrEntry("", displayRel, fmt.Sprintf("failed to inspect insights entry %q: %v", displayRel, err))
+				continue
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				addErrEntry("", displayRel, fmt.Sprintf("refusing symlinked insights entry %q", displayRel))
+				continue
+			}
+			if info.IsDir() {
+				if strings.HasSuffix(name, ".yaml") {
+					addErrEntry("", displayRel, fmt.Sprintf("insight path %q is not a regular file", displayRel))
+				}
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				addErrEntry("", displayRel, fmt.Sprintf("insight path %q is not a regular file", displayRel))
+				continue
+			}
+			if !strings.HasSuffix(name, ".yaml") {
+				continue
+			}
+			scanInsightFile(subRoot, name, name, displayRel, info)
+		}
+	}
+
+	for _, entry := range rootEntries {
+		name := entry.Name()
+		displayRel := path.Join(".pollard/insights", name)
+		if hasControlOrFormatChar(name) {
+			addErrEntry("", displayRel, fmt.Sprintf("refusing insights entry %q: contains invalid UTF-8 or control or format characters", displayRel))
+			continue
+		}
+		info, err := insightsRoot.Lstat(name)
+		if err != nil {
+			addErrEntry("", displayRel, fmt.Sprintf("failed to inspect insights entry %q: %v", displayRel, err))
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			addErrEntry("", displayRel, fmt.Sprintf("refusing symlinked insights entry %q", displayRel))
+			continue
+		}
+		if info.IsDir() {
+			if strings.HasSuffix(name, ".yaml") {
+				addErrEntry("", displayRel, fmt.Sprintf("insight path %q is not a regular file", displayRel))
+				continue
+			}
+			scanCategoryDir(name, info)
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			addErrEntry("", displayRel, fmt.Sprintf("insight path %q is not a regular file", displayRel))
+			continue
+		}
+		if !strings.HasSuffix(name, ".yaml") {
+			continue
+		}
+		scanInsightFile(insightsRoot, name, name, displayRel, info)
+	}
+
+	pathsByID := make(map[string][]string, len(loaded))
+	for _, cand := range loaded {
+		pathsByID[cand.insight.ID] = append(pathsByID[cand.insight.ID], cand.displayRel)
+	}
+	for id := range pathsByID {
+		if len(pathsByID[id]) > 1 {
+			sort.Strings(pathsByID[id])
+		}
+	}
+
+	report := &CompanionStatusReport{
+		TotalInsights: len(loaded),
+		Entries:       make([]CompanionStatusEntry, 0, len(errEntries)+len(loaded)),
+	}
+	report.Entries = append(report.Entries, errEntries...)
+
+	for _, cand := range loaded {
+		ins := cand.insight
+		linked := ins.CompanionRef != nil
+		if linked {
+			report.LinkedInsights++
+		}
+
+		dupPaths := pathsByID[ins.ID]
+		if len(dupPaths) > 1 {
+			quoted := make([]string, len(dupPaths))
+			for i, p := range dupPaths {
+				quoted[i] = fmt.Sprintf("%q", p)
+			}
+			report.Entries = append(report.Entries, CompanionStatusEntry{
+				InsightID:   ins.ID,
+				InsightPath: cand.displayRel,
+				Linked:      linked,
+				State:       CompanionStateError,
+				StoredRef:   ins.CompanionRef,
+				Error: fmt.Sprintf(
+					"ambiguous insight ID %q matches multiple files: %s",
+					ins.ID, strings.Join(quoted, ", "),
+				),
+			})
+			continue
+		}
+
+		if !linked {
+			continue
+		}
+
+		storedRef := ins.CompanionRef
+		if strings.TrimSpace(storedRef.Path) == "" {
+			var missing []string
+			var mismatches []CompanionFieldMismatch
+			missing = append(missing, "path")
+			mismatches = append(mismatches, CompanionFieldMismatch{
+				Field:  "path",
+				Stored: storedRef.Path,
+				Loaded: "",
+			})
+			if strings.TrimSpace(storedRef.RecordID) == "" {
+				missing = append(missing, "record_id")
+				mismatches = append(mismatches, CompanionFieldMismatch{
+					Field:  "record_id",
+					Stored: storedRef.RecordID,
+					Loaded: "",
+				})
+			}
+			report.Entries = append(report.Entries, CompanionStatusEntry{
+				InsightID:   ins.ID,
+				InsightPath: cand.displayRel,
+				Linked:      true,
+				State:       CompanionStateError,
+				StoredRef:   storedRef,
+				Mismatches:  mismatches,
+				Error: sanitizeDisplayString(fmt.Sprintf(
+					"insight %q has invalid stored companion_record: empty %s",
+					ins.ID, strings.Join(missing, " and "),
+				)),
+			})
+			continue
+		}
+
+		loadedRef, err := VerifyCompanionRecord(ins, resolvedRoot, storedRef.Path)
+		if err != nil {
+			errMsg := err.Error()
+			if strings.TrimSpace(storedRef.RecordID) == "" {
+				errMsg = "stored companion_record has empty record_id; " + errMsg
+			}
+			report.Entries = append(report.Entries, CompanionStatusEntry{
+				InsightID:   ins.ID,
+				InsightPath: cand.displayRel,
+				Linked:      true,
+				State:       CompanionStateError,
+				StoredRef:   storedRef,
+				Error:       sanitizeDisplayString(errMsg),
+			})
+			continue
+		}
+
+		mismatches := CompareCompanionRecordRef(storedRef, loadedRef)
+		if len(mismatches) > 0 {
+			report.Entries = append(report.Entries, CompanionStatusEntry{
+				InsightID:     ins.ID,
+				InsightPath:   cand.displayRel,
+				Linked:        true,
+				State:         CompanionStateDrift,
+				StoredRef:     storedRef,
+				LoadedSummary: loadedRef,
+				Mismatches:    mismatches,
+			})
+			continue
+		}
+
+		report.Entries = append(report.Entries, CompanionStatusEntry{
+			InsightID:     ins.ID,
+			InsightPath:   cand.displayRel,
+			Linked:        true,
+			State:         CompanionStateOK,
+			StoredRef:     storedRef,
+			LoadedSummary: loadedRef,
+		})
+	}
+
+	sort.Slice(report.Entries, func(i, j int) bool {
+		if report.Entries[i].InsightPath != report.Entries[j].InsightPath {
+			return report.Entries[i].InsightPath < report.Entries[j].InsightPath
+		}
+		return report.Entries[i].InsightID < report.Entries[j].InsightID
+	})
+
+	for _, e := range report.Entries {
+		switch e.State {
+		case CompanionStateOK:
+			report.OKCount++
+		case CompanionStateDrift:
+			report.DriftCount++
+		case CompanionStateError:
+			report.ErrorCount++
+		}
+	}
+
+	return report, nil
+}
+
 // ValidateInsightID checks that an insight ID is a safe single-segment
-// identifier without path separators, control chars, or Unicode format/bidi chars.
+// identifier without invalid UTF-8, path separators, control chars, or Unicode
+// format/bidi chars.
 func ValidateInsightID(id string) error {
+	if !utf8.ValidString(id) {
+		return fmt.Errorf("invalid insight ID %q: contains invalid UTF-8", id)
+	}
 	if !isNonEmptyText(id) {
 		return errors.New("insight ID must be non-empty")
 	}
@@ -406,6 +794,9 @@ func readConfinedYAMLFile(insightsRoot *os.Root, rel string, lstatInfo os.FileIn
 	}
 	if int64(len(data)) > yamlsafe.DefaultMaxBytes {
 		return nil, fmt.Errorf("yaml file too large: %d bytes (limit %d)", len(data), yamlsafe.DefaultMaxBytes)
+	}
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("insight file %q: invalid UTF-8 encoding", rel)
 	}
 	return data, nil
 }
@@ -513,7 +904,7 @@ func normalizeCompanionRelPath(relPath string) (string, error) {
 		return "", errors.New("companion path: must be a non-empty relative path")
 	}
 	if hasControlOrFormatChar(relPath) {
-		return "", fmt.Errorf("companion path %q: contains control or format characters", relPath)
+		return "", fmt.Errorf("companion path %q: contains invalid UTF-8 or control or format characters", relPath)
 	}
 	if companionExternalURIRe.MatchString(relPath) {
 		return "", fmt.Errorf("companion path %q: external URI is not allowed", relPath)
@@ -1055,10 +1446,41 @@ func isNonEmptyText(s string) bool {
 }
 
 func hasControlOrFormatChar(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
 	for _, r := range s {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return true
 		}
 	}
 	return false
+}
+
+func sanitizeDisplayString(s string) string {
+	if !hasControlOrFormatChar(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+			i++
+			continue
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			if r <= 0xFFFF {
+				fmt.Fprintf(&b, "\\u%04x", r)
+			} else {
+				fmt.Fprintf(&b, "\\U%08x", r)
+			}
+			i += size
+			continue
+		}
+		b.WriteRune(r)
+		i += size
+	}
+	return b.String()
 }

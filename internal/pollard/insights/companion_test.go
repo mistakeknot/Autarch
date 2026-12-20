@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -1239,4 +1241,575 @@ trends:
 			}
 		})
 	}
+}
+
+func assertValidUTF8AndNoRaw0x9B(t *testing.T, label, s string) {
+	t.Helper()
+	if !utf8.ValidString(s) {
+		t.Fatalf("%s contains invalid UTF-8 bytes: %q", label, s)
+	}
+	if bytes.Contains([]byte(s), []byte{0x9b}) {
+		t.Fatalf("%s leaked raw 0x9B byte: %q", label, s)
+	}
+	for i, r := range s {
+		if r == '\n' {
+			continue
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			t.Fatalf("%s leaked raw Cc/Cf rune U+%04X at offset %d: %q", label, r, i, s)
+		}
+	}
+}
+
+func TestO1InvalidUTF8RejectedFailClosed(t *testing.T) {
+	validRecordJSON := `{
+		"schema_version": "pollard/0.2",
+		"id": "rec-o1-valid",
+		"as_of": "2026-12-19T12:00:00Z",
+		"visibility": "public",
+		"decision": null,
+		"adoption": "UNKNOWN",
+		"outcome": "UNKNOWN"
+	}`
+	watchYAML := `competitor: Hostile Watch
+collected_at: 2026-12-19T10:00:00Z
+changelog_url: https://example.invalid/changelog
+changes:
+  - title: Exploit check
+    relevance: high
+    threat_level: high
+`
+
+	t.Run("direct helpers reject invalid UTF-8 byte 0x9B", func(t *testing.T) {
+		for _, bad := range []string{"i\x9b31m", "r\x9b.json", "q\x9b.json", "b\x9bad", "\xff"} {
+			if !hasControlOrFormatChar(bad) {
+				t.Fatalf("hasControlOrFormatChar(%q) = false, want true", bad)
+			}
+			err := ValidateInsightID(bad)
+			if err == nil {
+				t.Fatalf("ValidateInsightID(%q) = nil, want error", bad)
+			}
+			assertValidUTF8AndNoRaw0x9B(t, "ValidateInsightID error", err.Error())
+		}
+	})
+
+	t.Run("exploit 1: watch-format insight file named with invalid UTF-8 i\\x9b31m.yaml", func(t *testing.T) {
+		for _, subdir := range []string{"", "competitive"} {
+			root := t.TempDir()
+			insPath := filepath.Join(root, ".pollard", "insights", subdir, "i\x9b31m.yaml")
+			writeTestFile(t, insPath, []byte(watchYAML))
+			writeTestFile(t, filepath.Join(root, "records", "ok.json"), []byte(validRecordJSON))
+
+			_, _, err := LoadInsightConfined(root, "i\x9b31m")
+			if err == nil {
+				t.Fatalf("LoadInsightConfined(i\\x9b31m, subdir=%q) = nil, want error", subdir)
+			}
+			assertValidUTF8AndNoRaw0x9B(t, "LoadInsightConfined error", err.Error())
+
+			report, scanErr := ScanCompanionStatuses(root)
+			if scanErr != nil {
+				t.Fatalf("ScanCompanionStatuses(subdir=%q) unexpected fatal error = %v", subdir, scanErr)
+			}
+			if report.ErrorCount != 1 || report.TotalInsights != 0 || len(report.Entries) != 1 {
+				t.Fatalf("unexpected scan report for i\\x9b31m.yaml (subdir=%q): %#v", subdir, report)
+			}
+			e := report.Entries[0]
+			if e.State != CompanionStateError || e.InsightID != "" {
+				t.Fatalf("expected error entry with empty InsightID, got %#v", e)
+			}
+			assertValidUTF8AndNoRaw0x9B(t, "entry.InsightPath", e.InsightPath)
+			assertValidUTF8AndNoRaw0x9B(t, "entry.Error", e.Error)
+		}
+	})
+
+	t.Run("exploit 2: record path containing invalid UTF-8 r\\x9b.json and missing q\\x9b.json", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "r\x9b.json"), []byte(validRecordJSON))
+		ins := &Insight{ID: "INS-O1-REC", Title: "Record path test"}
+		if err := ins.Save(root); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, badPath := range []string{"r\x9b.json", "q\x9b.json"} {
+			if _, err := LoadCompanionRecordSummary(root, badPath); err == nil {
+				t.Fatalf("LoadCompanionRecordSummary(%q) = nil, want error", badPath)
+			} else {
+				assertValidUTF8AndNoRaw0x9B(t, "LoadCompanionRecordSummary error", err.Error())
+			}
+
+			if _, err := VerifyCompanionRecord(ins, root, badPath); err == nil {
+				t.Fatalf("VerifyCompanionRecord(%q) = nil, want error", badPath)
+			} else {
+				assertValidUTF8AndNoRaw0x9B(t, "VerifyCompanionRecord error", err.Error())
+			}
+
+			// Stored pointer containing raw 0x9B via YAML !!binary fails closed in ScanCompanionStatuses.
+			storedRoot := t.TempDir()
+			var b64 string
+			if badPath == "r\x9b.json" {
+				b64 = "cpubLmpzb24=" // base64("r\x9b.json")
+				writeTestFile(t, filepath.Join(storedRoot, "r\x9b.json"), []byte(validRecordJSON))
+			} else {
+				b64 = "cZubLmpzb24=" // base64("q\x9b.json")
+			}
+			yamlPayload := "id: INS-O1-BIN\ntitle: Binary stored path\ncompanion_record:\n  record_id: rec-o1-valid\n  schema_version: pollard/0.2\n  as_of: 2026-12-19T12:00:00Z\n  path: !!binary " + b64 + "\n  visibility: public\n  decision_status: pending\n  adoption_status: UNKNOWN\n  outcome_status: UNKNOWN\n"
+			writeTestFile(t, filepath.Join(storedRoot, ".pollard", "insights", "INS-O1-BIN.yaml"), []byte(yamlPayload))
+
+			report, scanErr := ScanCompanionStatuses(storedRoot)
+			if scanErr != nil {
+				t.Fatalf("ScanCompanionStatuses(%q) fatal error = %v", badPath, scanErr)
+			}
+			if report.LinkedInsights != 1 || report.ErrorCount != 1 || len(report.Entries) != 1 {
+				t.Fatalf("unexpected report for stored %q: %#v", badPath, report)
+			}
+			e := report.Entries[0]
+			if e.State != CompanionStateError || !e.Linked {
+				t.Fatalf("expected linked error entry for %q, got %#v", badPath, e)
+			}
+			assertValidUTF8AndNoRaw0x9B(t, "entry.Error", e.Error)
+		}
+	})
+
+	t.Run("exploit 3: category directory name containing invalid UTF-8 b\\x9bad", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(
+			t,
+			filepath.Join(root, ".pollard", "insights", "b\x9bad", "INS-O1-CAT.yaml"),
+			[]byte("id: INS-O1-CAT\ntitle: Inside bad category dir\n"),
+		)
+
+		_, _, err := LoadInsightConfined(root, "INS-O1-CAT")
+		if err == nil {
+			t.Fatal("LoadInsightConfined(b\\x9bad) = nil, want error")
+		}
+		assertValidUTF8AndNoRaw0x9B(t, "LoadInsightConfined error", err.Error())
+
+		report, scanErr := ScanCompanionStatuses(root)
+		if scanErr != nil {
+			t.Fatalf("ScanCompanionStatuses(b\\x9bad) fatal error = %v", scanErr)
+		}
+		if report.TotalInsights != 0 || report.ErrorCount != 1 || len(report.Entries) != 1 {
+			t.Fatalf("unexpected report for b\\x9bad: %#v", report)
+		}
+		e := report.Entries[0]
+		if e.State != CompanionStateError || e.InsightID != "" {
+			t.Fatalf("expected error entry for b\\x9bad, got %#v", e)
+		}
+		assertValidUTF8AndNoRaw0x9B(t, "entry.InsightPath", e.InsightPath)
+		assertValidUTF8AndNoRaw0x9B(t, "entry.Error", e.Error)
+	})
+
+	t.Run("raw invalid UTF-8 bytes inside insight YAML content fail closed", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(
+			t,
+			filepath.Join(root, ".pollard", "insights", "INS-RAW-BAD.yaml"),
+			[]byte("id: INS-RAW-BAD\ntitle: bad \x9b utf8\n"),
+		)
+
+		if _, _, err := LoadInsightConfined(root, "INS-RAW-BAD"); err == nil {
+			t.Fatal("LoadInsightConfined(invalid UTF-8 YAML) = nil, want error")
+		} else {
+			assertValidUTF8AndNoRaw0x9B(t, "LoadInsightConfined error", err.Error())
+		}
+
+		report, err := ScanCompanionStatuses(root)
+		if err != nil {
+			t.Fatalf("ScanCompanionStatuses() fatal error = %v", err)
+		}
+		if report.ErrorCount != 1 || len(report.Entries) != 1 || report.Entries[0].State != CompanionStateError {
+			t.Fatalf("unexpected report: %#v", report)
+		}
+		assertValidUTF8AndNoRaw0x9B(t, "entry.Error", report.Entries[0].Error)
+	})
+}
+
+func TestScanCompanionStatuses_MixedLinkedUnlinkedWatchAndDrift(t *testing.T) {
+	root := t.TempDir()
+
+	recV01 := `{
+		"schema_version": "pollard/0.1",
+		"id": "rec-scan-v01",
+		"as_of": "2026-12-19T12:00:00Z",
+		"visibility": "internal",
+		"insight_ref": "INS-OK-V01",
+		"decision": null,
+		"adoption": "UNKNOWN",
+		"outcome": "UNKNOWN"
+	}`
+	recV02 := `{
+		"schema_version": "pollard/0.2",
+		"id": "rec-scan-v02",
+		"as_of": "2026-12-19T18:00:00Z",
+		"visibility": "public",
+		"insight_ref": "INS-OK-V02",
+		"decision": {
+			"receipt_id": "dec-1",
+			"decided_at": "2026-12-19T13:00:00Z",
+			"status": "approved",
+			"authority": "review-board"
+		},
+		"adoption": {
+			"status": "adopted",
+			"receipt_id": "adp-1",
+			"observed_at": "2026-12-19T14:00:00Z",
+			"evidence_ref": "commit:abc123"
+		},
+		"outcome": {
+			"status": "helped",
+			"receipt_id": "out-1",
+			"observed_at": "2026-12-19T17:00:00Z",
+			"evidence_ref": "bench:1"
+		}
+	}`
+	recDrift := `{
+		"schema_version": "pollard/0.2",
+		"id": "rec-scan-drift",
+		"as_of": "2026-12-19T18:00:00Z",
+		"visibility": "public",
+		"decision": {
+			"receipt_id": "dec-2",
+			"decided_at": "2026-12-19T13:00:00Z",
+			"status": "approved",
+			"authority": "review-board"
+		},
+		"adoption": {
+			"status": "adopted",
+			"receipt_id": "adp-2",
+			"observed_at": "2026-12-19T14:00:00Z",
+			"evidence_ref": "commit:def456"
+		},
+		"outcome": {
+			"status": "helped",
+			"receipt_id": "out-2",
+			"observed_at": "2026-12-19T17:00:00Z",
+			"evidence_ref": "bench:2"
+		}
+	}`
+
+	writeTestFile(t, filepath.Join(root, "records", "v01.json"), []byte(recV01))
+	writeTestFile(t, filepath.Join(root, "records", "v02.json"), []byte(recV02))
+	writeTestFile(t, filepath.Join(root, "records", "drift.json"), []byte(recDrift))
+
+	// 1. Unlinked native insight in root
+	unlinked := &Insight{ID: "INS-UNLINKED", Title: "No companion"}
+	if err := unlinked.Save(root); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Clean linked native insight in root (equivalent ./ path)
+	okV01 := &Insight{
+		ID:    "INS-OK-V01",
+		Title: "Linked v0.1",
+		CompanionRef: &CompanionRecordRef{
+			RecordID:         "rec-scan-v01",
+			SchemaVersion:    CompanionSchemaV01,
+			AsOf:             "2026-12-19T12:00:00Z",
+			Path:             "./records/v01.json",
+			Visibility:       "internal",
+			DecisionStatus:   CompanionDecisionPending,
+			DecisionRecorded: false,
+			AdoptionStatus:   CompanionStatusUnknown,
+			OutcomeStatus:    CompanionStatusUnknown,
+		},
+	}
+	if err := okV01.Save(root); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Clean linked native insight in category subdir
+	okV02YAML := `id: INS-OK-V02
+title: Linked v0.2 in category subdir
+category: competitive
+companion_record:
+  record_id: rec-scan-v02
+  schema_version: pollard/0.2
+  as_of: 2026-12-19T18:00:00Z
+  path: records/v02.json
+  visibility: public
+  decision_status: approved
+  decision_recorded: true
+  adoption_status: adopted
+  outcome_status: helped
+`
+	writeTestFile(t, filepath.Join(root, ".pollard", "insights", "competitive", "INS-OK-V02.yaml"), []byte(okV02YAML))
+
+	// 4. Drifted watch-format competitor insight
+	driftedWatchYAML := `competitor: Rival Corp
+collected_at: 2026-12-19T10:00:00Z
+changelog_url: https://example.invalid/changelog
+changes:
+  - title: Release
+    relevance: high
+    threat_level: medium
+companion_record:
+  record_id: rec-scan-drift
+  schema_version: pollard/0.2
+  as_of: 2026-12-19T18:00:00Z
+  path: records/drift.json
+  visibility: public
+  decision_status: pending
+  decision_recorded: false
+  adoption_status: UNKNOWN
+  outcome_status: UNKNOWN
+`
+	writeTestFile(t, filepath.Join(root, ".pollard", "insights", "competitive", "rival-watch.yaml"), []byte(driftedWatchYAML))
+
+	// 5. Watch-format trends insight pointing to missing record
+	missingTrendsYAML := `collected_at: 2026-12-19T10:00:00Z
+trends:
+  - title: Signal
+    source: hackernews
+    url: https://example.invalid/hn/1
+    points: 100
+    comments: 20
+    relevance: high
+    created_at: 2026-12-19T09:00:00Z
+companion_record:
+  record_id: rec-missing
+  schema_version: pollard/0.2
+  as_of: 2026-12-19T12:00:00Z
+  path: records/missing.json
+  visibility: public
+  decision_status: pending
+  adoption_status: UNKNOWN
+  outcome_status: UNKNOWN
+`
+	writeTestFile(t, filepath.Join(root, ".pollard", "insights", "trends", "hn-watch.yaml"), []byte(missingTrendsYAML))
+
+	// Non-YAML file should be ignored cleanly
+	writeTestFile(t, filepath.Join(root, ".pollard", "insights", "README.txt"), []byte("notes\n"))
+
+	// Snapshot files before scan to verify read-only invariant.
+	trackedFiles := []string{
+		filepath.Join(root, ".pollard", "insights", "INS-OK-V01.yaml"),
+		filepath.Join(root, ".pollard", "insights", "competitive", "INS-OK-V02.yaml"),
+		filepath.Join(root, ".pollard", "insights", "competitive", "rival-watch.yaml"),
+		filepath.Join(root, ".pollard", "insights", "trends", "hn-watch.yaml"),
+		filepath.Join(root, "records", "v01.json"),
+		filepath.Join(root, "records", "v02.json"),
+		filepath.Join(root, "records", "drift.json"),
+	}
+	before := make(map[string][]byte, len(trackedFiles))
+	for _, p := range trackedFiles {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[p] = b
+	}
+
+	report, err := ScanCompanionStatuses(root)
+	if err != nil {
+		t.Fatalf("ScanCompanionStatuses() error = %v", err)
+	}
+	if report.TotalInsights != 5 || report.LinkedInsights != 4 || report.OKCount != 2 || report.DriftCount != 1 || report.ErrorCount != 1 {
+		t.Fatalf("unexpected counts: %+v", report)
+	}
+	if len(report.Entries) != 4 {
+		t.Fatalf("len(Entries) = %d, want 4", len(report.Entries))
+	}
+
+	// Entries must be deterministically sorted by InsightPath.
+	wantOrder := []struct {
+		id    string
+		path  string
+		state CompanionStatusState
+	}{
+		{"INS-OK-V01", ".pollard/insights/INS-OK-V01.yaml", CompanionStateOK},
+		{"INS-OK-V02", ".pollard/insights/competitive/INS-OK-V02.yaml", CompanionStateOK},
+		{"rival-watch", ".pollard/insights/competitive/rival-watch.yaml", CompanionStateDrift},
+		{"hn-watch", ".pollard/insights/trends/hn-watch.yaml", CompanionStateError},
+	}
+	for i, want := range wantOrder {
+		got := report.Entries[i]
+		if got.InsightID != want.id || got.InsightPath != want.path || got.State != want.state || !got.Linked {
+			t.Fatalf("Entries[%d] = %+v, want id=%q path=%q state=%q linked=true", i, got, want.id, want.path, want.state)
+		}
+	}
+
+	// Drift entry should preserve both StoredRef and LoadedSummary + exact mismatches.
+	driftEntry := report.Entries[2]
+	if driftEntry.LoadedSummary == nil || driftEntry.StoredRef == nil || len(driftEntry.Mismatches) != 4 {
+		t.Fatalf("unexpected drift entry: %+v", driftEntry)
+	}
+
+	// Error entry should have nil LoadedSummary and non-empty Error.
+	errEntry := report.Entries[3]
+	if errEntry.LoadedSummary != nil || errEntry.StoredRef == nil || errEntry.Error == "" {
+		t.Fatalf("unexpected error entry: %+v", errEntry)
+	}
+
+	// Confirm zero file mutations on disk.
+	for _, p := range trackedFiles {
+		after, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before[p], after) {
+			t.Fatalf("ScanCompanionStatuses mutated file %s", p)
+		}
+	}
+}
+
+func TestScanCompanionStatuses_EmptyMissingAndSecurityConfinement(t *testing.T) {
+	t.Run("missing .pollard or insights returns clean empty report", func(t *testing.T) {
+		root := t.TempDir()
+		report, err := ScanCompanionStatuses(root)
+		if err != nil {
+			t.Fatalf("ScanCompanionStatuses(no .pollard) error = %v", err)
+		}
+		if report.TotalInsights != 0 || report.LinkedInsights != 0 || report.ErrorCount != 0 || report.Entries == nil || len(report.Entries) != 0 {
+			t.Fatalf("unexpected empty report: %#v", report)
+		}
+
+		if err := os.MkdirAll(filepath.Join(root, ".pollard"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		report, err = ScanCompanionStatuses(root)
+		if err != nil {
+			t.Fatalf("ScanCompanionStatuses(no insights) error = %v", err)
+		}
+		if report.TotalInsights != 0 || len(report.Entries) != 0 {
+			t.Fatalf("unexpected report: %#v", report)
+		}
+	})
+
+	t.Run("symlinked .pollard/insights directory fails closed fatally", func(t *testing.T) {
+		outer := t.TempDir()
+		outside := filepath.Join(outer, "outside")
+		if err := os.MkdirAll(outside, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		root := filepath.Join(outer, "proj")
+		if err := os.MkdirAll(filepath.Join(root, ".pollard"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(root, ".pollard", "insights")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ScanCompanionStatuses(root); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("expected symlink error, got %v", err)
+		}
+	})
+
+	t.Run("hostile files, symlinks, FIFOs, oversized, malformed, and duplicates reported as explicit errors", func(t *testing.T) {
+		outer := t.TempDir()
+		outsideFile := filepath.Join(outer, "outside.yaml")
+		writeTestFile(t, outsideFile, []byte("id: INS-OUT\ntitle: Outside\n"))
+		outsideDir := filepath.Join(outer, "outside-cat")
+		writeTestFile(t, filepath.Join(outsideDir, "INS-OUTCAT.yaml"), []byte("id: INS-OUTCAT\ntitle: Outside cat\n"))
+
+		root := filepath.Join(outer, "proj")
+		insightsDir := filepath.Join(root, ".pollard", "insights")
+		compDir := filepath.Join(insightsDir, "competitive")
+		if err := os.MkdirAll(compDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. Escaping file symlink
+		if err := os.Symlink(outsideFile, filepath.Join(insightsDir, "escape.yaml")); err != nil {
+			t.Fatal(err)
+		}
+		// 2. Escaping category symlink
+		if err := os.Symlink(outsideDir, filepath.Join(insightsDir, "escape-cat")); err != nil {
+			t.Fatal(err)
+		}
+		// 3. FIFO named pipe (must not block!)
+		if err := syscall.Mkfifo(filepath.Join(insightsDir, "trap.yaml"), 0o644); err != nil {
+			t.Fatalf("Mkfifo(): %v", err)
+		}
+		// 4. Directory named *.yaml
+		if err := os.MkdirAll(filepath.Join(insightsDir, "dir-as.yaml"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// 5. Malformed YAML
+		writeTestFile(t, filepath.Join(insightsDir, "broken.yaml"), []byte("not: [valid: yaml\n"))
+		// 6. Unrecognized YAML format
+		writeTestFile(t, filepath.Join(insightsDir, "unknown.yaml"), []byte("foo: bar\n"))
+		// 7. Mismatched ID vs filename
+		writeTestFile(t, filepath.Join(insightsDir, "wrong-name.yaml"), []byte("id: OTHER-ID\ntitle: Mismatched\n"))
+		// 8. Oversized YAML file
+		bigPath := filepath.Join(compDir, "oversized.yaml")
+		f, err := os.OpenFile(bigPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(16*1024*1024 + 1); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		// 9. Duplicate insight ID across root + category subdir
+		writeTestFile(t, filepath.Join(insightsDir, "INS-DUP.yaml"), []byte("id: INS-DUP\ntitle: Root copy\n"))
+		writeTestFile(t, filepath.Join(compDir, "INS-DUP.yaml"), []byte("id: INS-DUP\ntitle: Subdir copy\n"))
+		// 10. Group/world-writable YAML file
+		writablePath := filepath.Join(compDir, "writable.yaml")
+		writeTestFile(t, writablePath, []byte("id: writable\ntitle: Writable\n"))
+		if err := os.Chmod(writablePath, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		// 11. Symlinked insight file inside category subdir
+		if err := os.Symlink(outsideFile, filepath.Join(compDir, "sub-escape.yaml")); err != nil {
+			t.Fatal(err)
+		}
+		// 12. FIFO inside category subdir
+		if err := syscall.Mkfifo(filepath.Join(compDir, "sub-trap"), 0o644); err != nil {
+			t.Fatalf("Mkfifo(sub-trap): %v", err)
+		}
+		// 13. Linked insight with empty companion_record.path and empty record_id
+		emptyPtrYAML := "id: INS-EMPTY-PTR\ntitle: Empty ptr\ncompanion_record:\n  record_id: \"\"\n  path: \"\"\n"
+		writeTestFile(t, filepath.Join(insightsDir, "INS-EMPTY-PTR.yaml"), []byte(emptyPtrYAML))
+		// 14. Linked insight pointing to escaping ../outside.json
+		escapePtrYAML := "id: INS-ESC-PTR\ntitle: Escape ptr\ncompanion_record:\n  record_id: rec-esc\n  path: ../outside.json\n"
+		writeTestFile(t, filepath.Join(insightsDir, "INS-ESC-PTR.yaml"), []byte(escapePtrYAML))
+
+		report, err := ScanCompanionStatuses(root)
+		if err != nil {
+			t.Fatalf("ScanCompanionStatuses() fatal error = %v", err)
+		}
+		// Expect 15 error entries (11 hostile/malformed + 2 duplicate-ID + 2 bad-pointer linked),
+		// 4 valid loaded insights (2 INS-DUP + INS-EMPTY-PTR + INS-ESC-PTR), 2 linked.
+		if report.TotalInsights != 4 || report.LinkedInsights != 2 || report.OKCount != 0 || report.DriftCount != 0 || report.ErrorCount != 15 || len(report.Entries) != 15 {
+			t.Fatalf("unexpected security scan report: counts=%+v entries=%+v", report, report.Entries)
+		}
+
+		byPath := make(map[string]CompanionStatusEntry, len(report.Entries))
+		for _, e := range report.Entries {
+			if e.State != CompanionStateError || e.Error == "" {
+				t.Fatalf("expected error entry, got %+v", e)
+			}
+			assertValidUTF8AndNoRaw0x9B(t, "entry.InsightPath", e.InsightPath)
+			assertValidUTF8AndNoRaw0x9B(t, "entry.Error", e.Error)
+			byPath[e.InsightPath] = e
+		}
+
+		for _, wantPath := range []string{
+			".pollard/insights/INS-DUP.yaml",
+			".pollard/insights/INS-EMPTY-PTR.yaml",
+			".pollard/insights/INS-ESC-PTR.yaml",
+			".pollard/insights/broken.yaml",
+			".pollard/insights/competitive/INS-DUP.yaml",
+			".pollard/insights/competitive/oversized.yaml",
+			".pollard/insights/competitive/sub-escape.yaml",
+			".pollard/insights/competitive/sub-trap",
+			".pollard/insights/competitive/writable.yaml",
+			".pollard/insights/dir-as.yaml",
+			".pollard/insights/escape-cat",
+			".pollard/insights/escape.yaml",
+			".pollard/insights/trap.yaml",
+			".pollard/insights/unknown.yaml",
+			".pollard/insights/wrong-name.yaml",
+		} {
+			if _, ok := byPath[wantPath]; !ok {
+				t.Fatalf("missing explicit error entry for %q; got keys: %v", wantPath, byPath)
+			}
+		}
+		if !strings.Contains(byPath[".pollard/insights/INS-DUP.yaml"].Error, "ambiguous insight ID") {
+			t.Fatalf("expected ambiguous insight ID error, got %q", byPath[".pollard/insights/INS-DUP.yaml"].Error)
+		}
+		if len(byPath[".pollard/insights/INS-EMPTY-PTR.yaml"].Mismatches) != 2 {
+			t.Fatalf("expected 2 mismatches (path, record_id) for empty pointer, got %+v", byPath[".pollard/insights/INS-EMPTY-PTR.yaml"])
+		}
+	})
 }
