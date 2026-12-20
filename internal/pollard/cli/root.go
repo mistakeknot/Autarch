@@ -120,6 +120,9 @@ func runStatus(cmd *cobra.Command, args []string) error {
 		fmt.Println()
 	}
 
+	// Companion records status (only shown when linked records or errors exist)
+	printRootCompanionSummary(cmd.OutOrStdout(), cwd)
+
 	// Suggest next actions
 	fmt.Println("Actions:")
 	if !hasProposals {

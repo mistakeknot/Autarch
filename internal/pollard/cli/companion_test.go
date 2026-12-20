@@ -3,12 +3,15 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/mistakeknot/autarch/internal/pollard/insights"
 )
@@ -971,6 +974,12 @@ trends:
 
 func assertNoRawControlOrFormatBytes(t *testing.T, label, s string) {
 	t.Helper()
+	if !utf8.ValidString(s) {
+		t.Fatalf("%s emitted invalid UTF-8 bytes in %q", label, s)
+	}
+	if bytes.Contains([]byte(s), []byte{0x9b}) {
+		t.Fatalf("%s emitted raw 0x9B byte in %q", label, s)
+	}
 	for i, r := range s {
 		if r == '\n' {
 			continue
@@ -1173,4 +1182,652 @@ func TestCompanionCheckCLI_ZeroRawControlOrFormatBytes(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestCompanionStatusCommandRegisteredAndDocumentsScope(t *testing.T) {
+	cmd, _, err := RootCmd().Find([]string{"companion", "status"})
+	if err != nil {
+		t.Fatalf("RootCmd().Find(companion status) error = %v", err)
+	}
+	if cmd == nil || cmd.Name() != "status" {
+		t.Fatalf("found command = %v, want status", cmd)
+	}
+	if !strings.Contains(cmd.Short, "summary") || !strings.Contains(cmd.Long, "pollard_validate.py") || !strings.Contains(cmd.Long, "--strict") {
+		t.Fatalf("help text must clarify read-only summary scope, pollard_validate.py, and --strict:\nShort: %s\nLong: %s", cmd.Short, cmd.Long)
+	}
+}
+
+func TestO1InvalidUTF8CLISecurityExploits(t *testing.T) {
+	validRecord := `{
+		"schema_version": "pollard/0.2",
+		"id": "rec-o1-cli",
+		"as_of": "2026-12-19T12:00:00Z",
+		"visibility": "public",
+		"decision": null,
+		"adoption": "UNKNOWN",
+		"outcome": "UNKNOWN"
+	}`
+	watchYAML := `competitor: Hostile Watch
+collected_at: 2026-12-19T10:00:00Z
+changelog_url: https://example.invalid/changelog
+changes:
+  - title: Exploit check
+    relevance: high
+    threat_level: high
+`
+
+	t.Run("CLI sanitization helpers neutralize raw invalid UTF-8 byte 0x9B", func(t *testing.T) {
+		if !containsControlOrFormat("i\x9b31m") {
+			t.Fatal("containsControlOrFormat(\"i\\x9b31m\") = false, want true")
+		}
+		safeVal := formatSafeTextValue("i\x9b31m")
+		assertNoRawControlOrFormatBytes(t, "formatSafeTextValue", safeVal)
+		if !strings.Contains(safeVal, `\x9b`) {
+			t.Fatalf("formatSafeTextValue = %q, want \\x9b escape", safeVal)
+		}
+
+		safeErr := sanitizeTerminalError(errors.New("stat q\x9b.json: no such file"))
+		assertNoRawControlOrFormatBytes(t, "sanitizeTerminalError", safeErr.Error())
+		if !strings.Contains(safeErr.Error(), `\x9b`) {
+			t.Fatalf("sanitizeTerminalError = %q, want \\x9b escape", safeErr.Error())
+		}
+
+		rawJSON := []byte("{\"path\":\"r\x9b.json\",\"id\":\"i\x9b31m\"}")
+		escapedJSON := escapeJSONControlAndFormat(rawJSON)
+		assertNoRawControlOrFormatBytes(t, "escapeJSONControlAndFormat", string(escapedJSON))
+		var decoded map[string]string
+		if err := json.Unmarshal(escapedJSON, &decoded); err != nil {
+			t.Fatalf("json.Unmarshal(escapedJSON) error = %v\nraw: %s", err, escapedJSON)
+		}
+		if decoded["path"] != "r\ufffd.json" || decoded["id"] != "i\ufffd31m" {
+			t.Fatalf("unexpected decoded JSON: %#v", decoded)
+		}
+	})
+
+	t.Run("exploit 1: watch-format insight file i\\x9b31m.yaml fails closed with zero raw 0x9B", func(t *testing.T) {
+		root := t.TempDir()
+		insDir := filepath.Join(root, ".pollard", "insights", "competitive")
+		if err := os.MkdirAll(insDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(insDir, "i\x9b31m.yaml"), []byte(watchYAML), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		recDir := filepath.Join(root, "records")
+		if err := os.MkdirAll(recDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(recDir, "ok.json"), []byte(validRecord), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// companion check text + --json
+		for _, args := range [][]string{
+			{"check", "i\x9b31m", "records/ok.json", "--project", root},
+			{"check", "i\x9b31m", "records/ok.json", "--project", root, "--json"},
+		} {
+			stdout, stderr, err := runCompanionCommand(args...)
+			if err == nil {
+				t.Fatalf("expected failure for %v", args)
+			}
+			assertNoRawControlOrFormatBytes(t, "check stdout", stdout)
+			assertNoRawControlOrFormatBytes(t, "check stderr", stderr)
+			assertNoRawControlOrFormatBytes(t, "check err", err.Error())
+		}
+
+		// companion status text + --json + --strict
+		textOut, textErr, err := runCompanionCommand("status", "--project", root)
+		if err != nil {
+			t.Fatalf("companion status (non-strict) unexpected error = %v", err)
+		}
+		assertNoRawControlOrFormatBytes(t, "status text stdout", textOut)
+		assertNoRawControlOrFormatBytes(t, "status text stderr", textErr)
+		if !strings.Contains(textOut, "[ERROR]") || !strings.Contains(textOut, "1 error") {
+			t.Fatalf("expected [ERROR] row for i\\x9b31m.yaml:\n%s", textOut)
+		}
+
+		jsonOut, jsonErr, err := runCompanionCommand("status", "--project", root, "--json", "--strict")
+		if err == nil {
+			t.Fatal("expected --strict failure for i\\x9b31m.yaml")
+		}
+		assertNoRawControlOrFormatBytes(t, "status json stdout", jsonOut)
+		assertNoRawControlOrFormatBytes(t, "status json stderr", jsonErr)
+		assertNoRawControlOrFormatBytes(t, "status json err", err.Error())
+
+		var parsed companionStatusOutput
+		if uErr := json.Unmarshal([]byte(jsonOut), &parsed); uErr != nil {
+			t.Fatalf("json.Unmarshal() error = %v\nraw:\n%s", uErr, jsonOut)
+		}
+		if parsed.OK || parsed.ErrorCount != 1 {
+			t.Fatalf("unexpected status JSON: %#v", parsed)
+		}
+	})
+
+	t.Run("exploit 2: record path r\\x9b.json (existing) and q\\x9b.json (missing) emit zero raw 0x9B", func(t *testing.T) {
+		ins := &insights.Insight{ID: "INS-O1-PATH", Title: "Record path exploit"}
+		root := setupCLICompanionProject(t, ins, "r\x9b.json", validRecord)
+
+		for _, recPath := range []string{"r\x9b.json", "q\x9b.json"} {
+			for _, args := range [][]string{
+				{"check", ins.ID, recPath, "--project", root},
+				{"check", ins.ID, recPath, "--project", root, "--json"},
+			} {
+				stdout, stderr, err := runCompanionCommand(args...)
+				if err == nil {
+					t.Fatalf("expected failure for %v", args)
+				}
+				assertNoRawControlOrFormatBytes(t, "stdout", stdout)
+				assertNoRawControlOrFormatBytes(t, "stderr", stderr)
+				assertNoRawControlOrFormatBytes(t, "err", err.Error())
+				if args[len(args)-1] == "--json" {
+					var parsed companionCheckOutput
+					if uErr := json.Unmarshal([]byte(stdout), &parsed); uErr != nil {
+						t.Fatalf("json.Unmarshal() error = %v\nraw:\n%s", uErr, stdout)
+					}
+					if parsed.OK {
+						t.Fatalf("expected ok=false for %q", recPath)
+					}
+				}
+			}
+		}
+
+		// Stored pointer with YAML !!binary encoding r\x9b.json and rec\x9b also emits zero raw 0x9B.
+		binRoot := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(binRoot, ".pollard", "insights"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binRoot, "r\x9b.json"), []byte(validRecord), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		binYAML := "id: INS-O1-BINCLI\ntitle: Binary stored ref\ncompanion_record:\n  record_id: !!binary cmVjmw==\n  schema_version: pollard/0.2\n  as_of: 2026-12-19T12:00:00Z\n  path: !!binary cpubLmpzb24=\n  visibility: public\n  decision_status: pending\n  adoption_status: UNKNOWN\n  outcome_status: UNKNOWN\n"
+		if err := os.WriteFile(filepath.Join(binRoot, ".pollard", "insights", "INS-O1-BINCLI.yaml"), []byte(binYAML), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{
+			{"check", "INS-O1-BINCLI", "--project", binRoot},
+			{"check", "INS-O1-BINCLI", "--project", binRoot, "--json"},
+			{"status", "--project", binRoot, "--strict"},
+			{"status", "--project", binRoot, "--json", "--strict"},
+		} {
+			stdout, stderr, err := runCompanionCommand(args...)
+			if err == nil {
+				t.Fatalf("expected failure for binary stored pointer %v", args)
+			}
+			assertNoRawControlOrFormatBytes(t, "bin stdout", stdout)
+			assertNoRawControlOrFormatBytes(t, "bin stderr", stderr)
+			assertNoRawControlOrFormatBytes(t, "bin err", err.Error())
+		}
+	})
+
+	t.Run("exploit 3: category dir b\\x9bad fails closed with zero raw 0x9B", func(t *testing.T) {
+		root := t.TempDir()
+		badCatDir := filepath.Join(root, ".pollard", "insights", "b\x9bad")
+		if err := os.MkdirAll(badCatDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(badCatDir, "INS-O1-CAT.yaml"), []byte("id: INS-O1-CAT\ntitle: Bad cat\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, args := range [][]string{
+			{"check", "INS-O1-CAT", "--project", root},
+			{"check", "INS-O1-CAT", "--project", root, "--json"},
+		} {
+			stdout, stderr, err := runCompanionCommand(args...)
+			if err == nil {
+				t.Fatalf("expected check failure for b\\x9bad (%v)", args)
+			}
+			assertNoRawControlOrFormatBytes(t, "check stdout", stdout)
+			assertNoRawControlOrFormatBytes(t, "check stderr", stderr)
+			assertNoRawControlOrFormatBytes(t, "check err", err.Error())
+		}
+
+		textOut, textErr, err := runCompanionCommand("status", "--project", root, "--strict")
+		if err == nil {
+			t.Fatal("expected status --strict failure for b\\x9bad")
+		}
+		assertNoRawControlOrFormatBytes(t, "status text stdout", textOut)
+		assertNoRawControlOrFormatBytes(t, "status text stderr", textErr)
+		assertNoRawControlOrFormatBytes(t, "status text err", err.Error())
+		if !strings.Contains(textOut, "[ERROR]") {
+			t.Fatalf("expected [ERROR] badge in status output:\n%s", textOut)
+		}
+
+		jsonOut, jsonErr, err := runCompanionCommand("status", "--project", root, "--json", "--strict")
+		if err == nil {
+			t.Fatal("expected status --json --strict failure for b\\x9bad")
+		}
+		assertNoRawControlOrFormatBytes(t, "status json stdout", jsonOut)
+		assertNoRawControlOrFormatBytes(t, "status json stderr", jsonErr)
+		assertNoRawControlOrFormatBytes(t, "status json err", err.Error())
+		var parsed companionStatusOutput
+		if uErr := json.Unmarshal([]byte(jsonOut), &parsed); uErr != nil {
+			t.Fatalf("json.Unmarshal() error = %v\nraw:\n%s", uErr, jsonOut)
+		}
+		if parsed.OK || parsed.ErrorCount != 1 {
+			t.Fatalf("unexpected status JSON for b\\x9bad: %#v", parsed)
+		}
+	})
+}
+
+func TestCompanionStatusCLI_TextJSONStrictAndReadOnly(t *testing.T) {
+	root := t.TempDir()
+
+	recV01 := `{
+		"schema_version": "pollard/0.1",
+		"id": "rec-st-01",
+		"as_of": "2026-12-19T12:00:00Z",
+		"visibility": "internal",
+		"insight_ref": "INS-ST-01",
+		"decision": null,
+		"adoption": "UNKNOWN",
+		"outcome": "UNKNOWN"
+	}`
+	recV02PendingReceipt := `{
+		"schema_version": "pollard/0.2",
+		"id": "rec-st-02",
+		"as_of": "2026-12-19T15:00:00Z",
+		"visibility": "public",
+		"insight_ref": "INS-ST-02",
+		"decision": {
+			"receipt_id": "dec-pend-1",
+			"decided_at": "2026-12-19T12:00:00Z",
+			"status": "pending",
+			"authority": "triage-lead"
+		},
+		"adoption": "UNKNOWN",
+		"outcome": "UNKNOWN"
+	}`
+	recV02Full := `{
+		"schema_version": "pollard/0.2",
+		"id": "rec-st-03",
+		"as_of": "2026-12-19T18:00:00Z",
+		"visibility": "public",
+		"insight_ref": "INS-ST-03",
+		"decision": {
+			"receipt_id": "dec-3",
+			"decided_at": "2026-12-19T13:00:00Z",
+			"status": "approved",
+			"authority": "review-board"
+		},
+		"adoption": {
+			"status": "adopted",
+			"receipt_id": "adp-3",
+			"observed_at": "2026-12-19T14:00:00Z",
+			"evidence_ref": "commit:abc123"
+		},
+		"outcome": {
+			"status": "helped",
+			"receipt_id": "out-3",
+			"observed_at": "2026-12-19T17:00:00Z",
+			"evidence_ref": "bench:3"
+		}
+	}`
+
+	recDir := filepath.Join(root, "records")
+	if err := os.MkdirAll(recDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"st-01.json": recV01,
+		"st-02.json": recV02PendingReceipt,
+		"st-03.json": recV02Full,
+	} {
+		if err := os.WriteFile(filepath.Join(recDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, ins := range []*insights.Insight{
+		{ID: "INS-ST-UNLINKED", Title: "Unlinked"},
+		{
+			ID:    "INS-ST-01",
+			Title: "V01 null decision",
+			CompanionRef: &insights.CompanionRecordRef{
+				RecordID:         "rec-st-01",
+				SchemaVersion:    insights.CompanionSchemaV01,
+				AsOf:             "2026-12-19T12:00:00Z",
+				Path:             "records/st-01.json",
+				Visibility:       "internal",
+				DecisionStatus:   insights.CompanionDecisionPending,
+				DecisionRecorded: false,
+				AdoptionStatus:   insights.CompanionStatusUnknown,
+				OutcomeStatus:    insights.CompanionStatusUnknown,
+			},
+		},
+		{
+			ID:    "INS-ST-02",
+			Title: "V02 pending receipt",
+			CompanionRef: &insights.CompanionRecordRef{
+				RecordID:         "rec-st-02",
+				SchemaVersion:    insights.CompanionSchemaV02,
+				AsOf:             "2026-12-19T15:00:00Z",
+				Path:             "records/st-02.json",
+				Visibility:       "public",
+				DecisionStatus:   insights.CompanionDecisionPending,
+				DecisionRecorded: true,
+				AdoptionStatus:   insights.CompanionStatusUnknown,
+				OutcomeStatus:    insights.CompanionStatusUnknown,
+			},
+		},
+		{
+			ID:    "INS-ST-03",
+			Title: "V02 full closed loop",
+			CompanionRef: &insights.CompanionRecordRef{
+				RecordID:         "rec-st-03",
+				SchemaVersion:    insights.CompanionSchemaV02,
+				AsOf:             "2026-12-19T18:00:00Z",
+				Path:             "records/st-03.json",
+				Visibility:       "public",
+				DecisionStatus:   "approved",
+				DecisionRecorded: true,
+				AdoptionStatus:   "adopted",
+				OutcomeStatus:    "helped",
+			},
+		},
+	} {
+		if err := ins.Save(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Capture file hashes/bytes before running CLI to prove read-only.
+	ins03Path := filepath.Join(root, ".pollard", "insights", "INS-ST-03.yaml")
+	beforeYAML, err := os.ReadFile(ins03Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Clean run: text + --strict exits 0
+	textOut, _, err := runCompanionCommand("status", "--project", root, "--strict")
+	if err != nil {
+		t.Fatalf("companion status --strict (clean) error = %v", err)
+	}
+	assertNoRawControlOrFormatBytes(t, "clean text", textOut)
+	for _, want := range []string{
+		"Companion Records: 3 linked (3 ok, 0 drift, 0 error) out of 4 insights",
+		"[OK]",
+		"INS-ST-01",
+		"rec-st-01",
+		"decision=pending(no-receipt)",
+		"INS-ST-02",
+		"rec-st-02",
+		"decision=pending(receipt)",
+		"INS-ST-03",
+		"rec-st-03",
+		"decision=approved(receipt)",
+		"adoption=adopted",
+		"outcome=helped",
+	} {
+		if !strings.Contains(textOut, want) {
+			t.Fatalf("clean text output missing %q:\n%s", want, textOut)
+		}
+	}
+	if strings.Contains(textOut, "INS-ST-UNLINKED") {
+		t.Fatalf("unlinked insight should not appear as row:\n%s", textOut)
+	}
+
+	// Clean run: --json + --strict exits 0
+	jsonOut, _, err := runCompanionCommand("status", "--project", root, "--json", "--strict")
+	if err != nil {
+		t.Fatalf("companion status --json --strict (clean) error = %v", err)
+	}
+	assertNoRawControlOrFormatBytes(t, "clean json", jsonOut)
+	var cleanParsed companionStatusOutput
+	if err := json.Unmarshal([]byte(jsonOut), &cleanParsed); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v\nraw:\n%s", err, jsonOut)
+	}
+	if !cleanParsed.OK || cleanParsed.TotalInsights != 4 || cleanParsed.LinkedInsights != 3 ||
+		cleanParsed.OKCount != 3 || cleanParsed.DriftCount != 0 || cleanParsed.ErrorCount != 0 ||
+		len(cleanParsed.Entries) != 3 {
+		t.Fatalf("unexpected clean JSON output: %#v", cleanParsed)
+	}
+
+	// Introduce drift (mutate companion record on disk so stored ref drifts) + malformed YAML
+	driftedRec := strings.Replace(recV02Full, `"helped"`, `"neutral"`, 1)
+	if err := os.WriteFile(filepath.Join(recDir, "st-03.json"), []byte(driftedRec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".pollard", "insights", "broken.yaml"), []byte("bad: [yaml\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-strict text exits 0 and renders full table including [DRIFT] and [ERROR]
+	driftText, _, err := runCompanionCommand("status", "--project", root)
+	if err != nil {
+		t.Fatalf("companion status (non-strict with drift/error) unexpected error = %v", err)
+	}
+	assertNoRawControlOrFormatBytes(t, "drift text", driftText)
+	for _, want := range []string{
+		"Companion Records: 3 linked (2 ok, 1 drift, 1 error) out of 4 insights",
+		"[DRIFT]",
+		"outcome=neutral",
+		"drift: outcome_status",
+		"[ERROR]",
+		"broken",
+	} {
+		if !strings.Contains(driftText, want) {
+			t.Fatalf("drift text output missing %q:\n%s", want, driftText)
+		}
+	}
+
+	// --strict text exits non-zero while still emitting full table
+	strictText, _, err := runCompanionCommand("status", "--project", root, "--strict")
+	if err == nil {
+		t.Fatal("expected non-zero error with --strict when drift/error present")
+	}
+	if !strings.Contains(strictText, "[DRIFT]") || !strings.Contains(strictText, "[ERROR]") {
+		t.Fatalf("--strict should still emit full table before failing:\n%s", strictText)
+	}
+
+	// --json --strict exits non-zero while emitting valid JSON with ok=false
+	strictJSON, _, err := runCompanionCommand("status", "--project", root, "--json", "--strict")
+	if err == nil {
+		t.Fatal("expected non-zero error with --json --strict when drift/error present")
+	}
+	assertNoRawControlOrFormatBytes(t, "strict json", strictJSON)
+	var driftParsed companionStatusOutput
+	if uErr := json.Unmarshal([]byte(strictJSON), &driftParsed); uErr != nil {
+		t.Fatalf("json.Unmarshal() error = %v\nraw:\n%s", uErr, strictJSON)
+	}
+	if driftParsed.OK || driftParsed.OKCount != 2 || driftParsed.DriftCount != 1 || driftParsed.ErrorCount != 1 {
+		t.Fatalf("unexpected drift JSON: %#v", driftParsed)
+	}
+
+	// Confirm INS-ST-03.yaml was never modified by any status run.
+	afterYAML, err := os.ReadFile(ins03Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeYAML, afterYAML) {
+		t.Fatal("companion status mutated insight YAML on disk")
+	}
+
+	// Fatal directory confinement error (symlinked .pollard/insights) exits non-zero even without --strict.
+	outer := t.TempDir()
+	outside := filepath.Join(outer, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symProj := filepath.Join(outer, "proj")
+	if err := os.MkdirAll(filepath.Join(symProj, ".pollard"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(symProj, ".pollard", "insights")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runCompanionCommand("status", "--project", symProj); err == nil {
+		t.Fatal("expected fatal error for symlinked .pollard/insights in text mode")
+	}
+	symJSON, _, err := runCompanionCommand("status", "--project", symProj, "--json")
+	if err == nil {
+		t.Fatal("expected fatal error for symlinked .pollard/insights in --json mode")
+	}
+	var symParsed companionStatusOutput
+	if uErr := json.Unmarshal([]byte(symJSON), &symParsed); uErr != nil {
+		t.Fatalf("json.Unmarshal(symlink error) error = %v\nraw:\n%s", uErr, symJSON)
+	}
+	if symParsed.OK || !strings.Contains(symParsed.Error, "symlink") {
+		t.Fatalf("unexpected symlink error JSON: %#v", symParsed)
+	}
+}
+
+func TestRootStatusCompanionSummaryIntegration(t *testing.T) {
+	setupInitializedProject := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		pollardDir := filepath.Join(dir, ".pollard")
+		if err := os.MkdirAll(pollardDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pollardDir, "config.yaml"), []byte("hunters: {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	runRootStatusInDir := func(t *testing.T, dir string) string {
+		t.Helper()
+		origWD, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(dir); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chdir(origWD) }()
+
+		// Capture os.Stdout because runStatus writes directly via fmt.Println/Printf
+		// and printRootCompanionSummary writes to cmd.OutOrStdout() (os.Stdout).
+		origStdout := os.Stdout
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = w
+		defer func() { os.Stdout = origStdout }()
+
+		rootCmd.SetOut(nil)
+		runErr := runStatus(rootCmd, nil)
+		_ = w.Close()
+		outBytes, readErr := io.ReadAll(r)
+		_ = r.Close()
+		if runErr != nil {
+			t.Fatalf("runStatus() error = %v", runErr)
+		}
+		if readErr != nil {
+			t.Fatalf("ReadAll() error = %v", readErr)
+		}
+		return string(outBytes)
+	}
+
+	// 1. No .pollard/insights/ directory -> unchanged output (no Companion Records block)
+	baseDir := setupInitializedProject(t)
+	outNoInsightsDir := runRootStatusInDir(t, baseDir)
+	if strings.Contains(outNoInsightsDir, "Companion Records") {
+		t.Fatalf("root status unexpectedly showed Companion Records when .pollard/insights absent:\n%s", outNoInsightsDir)
+	}
+
+	// 2. .pollard/insights/ exists with only unlinked insights -> 100% identical output
+	unlinked := &insights.Insight{ID: "INS-ROOT-PLAIN", Title: "Plain insight"}
+	if err := unlinked.Save(baseDir); err != nil {
+		t.Fatal(err)
+	}
+	outOnlyUnlinked := runRootStatusInDir(t, baseDir)
+	if outOnlyUnlinked != outNoInsightsDir {
+		t.Fatalf("root status changed when only unlinked insights exist:\n--- without dir ---\n%s\n--- with unlinked ---\n%s", outNoInsightsDir, outOnlyUnlinked)
+	}
+
+	// 3. Clean linked companion record -> crisp Companion Records summary + hint
+	recJSON := `{
+		"schema_version": "pollard/0.2",
+		"id": "rec-root-01",
+		"as_of": "2026-12-19T12:00:00Z",
+		"visibility": "public",
+		"insight_ref": "INS-ROOT-LINKED",
+		"decision": null,
+		"adoption": "UNKNOWN",
+		"outcome": "UNKNOWN"
+	}`
+	if err := os.MkdirAll(filepath.Join(baseDir, "records"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseDir, "records", "root.json"), []byte(recJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linked := &insights.Insight{
+		ID:    "INS-ROOT-LINKED",
+		Title: "Linked insight",
+		CompanionRef: &insights.CompanionRecordRef{
+			RecordID:         "rec-root-01",
+			SchemaVersion:    insights.CompanionSchemaV02,
+			AsOf:             "2026-12-19T12:00:00Z",
+			Path:             "records/root.json",
+			Visibility:       "public",
+			DecisionStatus:   insights.CompanionDecisionPending,
+			DecisionRecorded: false,
+			AdoptionStatus:   insights.CompanionStatusUnknown,
+			OutcomeStatus:    insights.CompanionStatusUnknown,
+		},
+	}
+	if err := linked.Save(baseDir); err != nil {
+		t.Fatal(err)
+	}
+
+	outClean := runRootStatusInDir(t, baseDir)
+	assertNoRawControlOrFormatBytes(t, "root clean status", outClean)
+	for _, want := range []string{
+		"Companion Records: 1 linked (1 ok, 0 drift, 0 error) out of 2 insights",
+		"pollard companion status",
+	} {
+		if !strings.Contains(outClean, want) {
+			t.Fatalf("root clean status missing %q:\n%s", want, outClean)
+		}
+	}
+	if strings.Contains(outClean, "WARNING:") {
+		t.Fatalf("clean root status should not show WARNING:\n%s", outClean)
+	}
+
+	// 4. Drift + hostile invalid-UTF-8 file -> WARNING with [DRIFT] + [ERROR], zero raw 0x9B
+	driftedJSON := strings.Replace(recJSON, `"public"`, `"internal"`, 1)
+	if err := os.WriteFile(filepath.Join(baseDir, "records", "root.json"), []byte(driftedJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseDir, ".pollard", "insights", "i\x9b31m.yaml"), []byte("competitor: X\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	outWarn := runRootStatusInDir(t, baseDir)
+	assertNoRawControlOrFormatBytes(t, "root warn status", outWarn)
+	for _, want := range []string{
+		"Companion Records: 1 linked (0 ok, 1 drift, 1 error) out of 2 insights",
+		"WARNING: [DRIFT] 1 drifted, [ERROR] 1 error",
+		"pollard companion status",
+	} {
+		if !strings.Contains(outWarn, want) {
+			t.Fatalf("root warn status missing %q:\n%s", want, outWarn)
+		}
+	}
+
+	// 5. Symlinked .pollard/insights surfaces [ERROR] block safely
+	symOuter := t.TempDir()
+	outsideIns := filepath.Join(symOuter, "outside-insights")
+	if err := os.MkdirAll(outsideIns, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symProj := filepath.Join(symOuter, "proj")
+	if err := os.MkdirAll(filepath.Join(symProj, ".pollard"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(symProj, ".pollard", "config.yaml"), []byte("hunters: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideIns, filepath.Join(symProj, ".pollard", "insights")); err != nil {
+		t.Fatal(err)
+	}
+	outSym := runRootStatusInDir(t, symProj)
+	assertNoRawControlOrFormatBytes(t, "root symlink status", outSym)
+	if !strings.Contains(outSym, "Companion Records:") || !strings.Contains(outSym, "[ERROR]") || !strings.Contains(outSym, "symlink") {
+		t.Fatalf("expected symlink error block in root status:\n%s", outSym)
+	}
 }
