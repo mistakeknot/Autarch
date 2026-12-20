@@ -50,7 +50,7 @@
     "tsx": "^4.23.15",
     "typescript": "^5.7.0",
     "vaul": "^1.1.2",
-    "vitest": "^3.2.7"
+    "vitest": "^4.1.12"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
