@@ -425,12 +425,12 @@ export class Service {
     }
 
 
-    // Scope: the estate Uqbar (G-1), or a project that serve resolves.
+    // Scope: the estate rulings directory (G-1), or a project that serve resolves.
     let root: PinnedRoot;
     try {
       if (ask.project === "estate") {
         const dir = estateRoot(this.deps.env ?? process.env);
-        if (dir !== ask.project_root) return bad("project_root must be the Uqbar directory for an estate decision");
+        if (dir !== ask.project_root) return bad("project_root must be the rulings directory for an estate decision");
         root = pinRoot(dir);
       } else {
         let projects: ProjectInfo[];

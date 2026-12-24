@@ -119,9 +119,17 @@ describe("file", () => {
     expect(fresh).toMatchObject({ ok: false, exit: 3, error: "not-filed: project resolution unavailable" });
   });
 
-  it("refuses estate filing when the Uqbar is unset", async () => {
-    const r = await svc.file(ask(env, { project: "estate", project_root: "/tmp/uqbar" }), {});
-    expect(r).toMatchObject({ ok: false, error: "estate-wide decisions need an Uqbar (see G-1)" });
+  it("refuses estate filing when no rulings directory is set", async () => {
+    const r = await svc.file(ask(env, { project: "estate", project_root: "/tmp/rulings" }), {});
+    expect(r).toMatchObject({ ok: false, error: "estate-wide decisions need a rulings directory (see G-1)" });
+  });
+
+  it.each(["AUTARCH_RULINGS_DIR", "AUTARCH_UQBAR_DIR"])("files an estate decision under the directory in %s", async (name) => {
+    const dir = env.roots.Autarch!;
+    const estate = env.open({ env: { [name]: dir } });
+    expect(await estate.file(ask(env, { project: "estate", project_root: dir }), {})).toMatchObject({ ok: true, status: 201 });
+    const other = await estate.file(ask(env, { project: "estate", project_root: "/elsewhere", question: "Other?" }), {});
+    expect(other).toMatchObject({ ok: false, error: "project_root must be the rulings directory for an estate decision" });
   });
 });
 
