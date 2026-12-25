@@ -108,9 +108,18 @@ describe("paths", () => {
     expect(() => rulingPath({ ...target, date: "today" })).toThrow(RulingWriteError);
   });
 
-  it("refuses estate filing when the Uqbar is unset", () => {
-    expect(() => estateRoot({})).toThrow("estate-wide decisions need an Uqbar (see G-1)");
-    expect(estateRoot({ AUTARCH_UQBAR_DIR: "/x" })).toBe("/x");
+  it("refuses estate filing when no rulings directory is set, under either name", () => {
+    const refusal = "estate-wide decisions need a rulings directory (see G-1)";
+    expect(() => estateRoot({})).toThrow(refusal);
+    expect(() => estateRoot({ AUTARCH_RULINGS_DIR: "", AUTARCH_UQBAR_DIR: "" })).toThrow(refusal);
+  });
+
+  it("reads AUTARCH_RULINGS_DIR first, then the old AUTARCH_UQBAR_DIR; empty is unset", () => {
+    expect(estateRoot({ AUTARCH_RULINGS_DIR: "/new" })).toBe("/new");
+    expect(estateRoot({ AUTARCH_RULINGS_DIR: "/new", AUTARCH_UQBAR_DIR: "/old" })).toBe("/new");
+    expect(estateRoot({ AUTARCH_UQBAR_DIR: "/old" })).toBe("/old");
+    expect(estateRoot({ AUTARCH_RULINGS_DIR: "", AUTARCH_UQBAR_DIR: "/old" })).toBe("/old");
+    expect(estateRoot({ AUTARCH_RULINGS_DIR: "/new", AUTARCH_UQBAR_DIR: "" })).toBe("/new");
   });
 });
 

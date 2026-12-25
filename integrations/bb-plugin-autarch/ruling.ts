@@ -79,7 +79,7 @@ export type RulingErrorCode =
   | "not-directory"
   | "exists-different"
   | "bad-name"
-  | "no-uqbar";
+  | "no-rulings";
 
 export class RulingWriteError extends Error {
   constructor(
@@ -207,12 +207,15 @@ export function rulingPath(t: RulingTarget): { dirs: string[]; file: string } {
 }
 
 /**
- * The trusted root for estate rulings, refused when the Uqbar is unset. Called at
- * `file` time so the refusal is early.
+ * The trusted root for estate rulings, refused when no rulings directory is set.
+ * Called at `file` time so the refusal is early.
+ *
+ * AUTARCH_RULINGS_DIR wins. AUTARCH_UQBAR_DIR is the old name, still read as a
+ * fallback while installs change over. An empty value counts as unset.
  */
 export function estateRoot(env: Record<string, string | undefined> = process.env): string {
-  const dir = env.AUTARCH_UQBAR_DIR;
-  if (!dir) throw new RulingWriteError("no-uqbar", "estate-wide decisions need an Uqbar (see G-1)");
+  const dir = env.AUTARCH_RULINGS_DIR || env.AUTARCH_UQBAR_DIR;
+  if (!dir) throw new RulingWriteError("no-rulings", "estate-wide decisions need a rulings directory (see G-1)");
   return dir;
 }
 
